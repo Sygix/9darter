@@ -1,0 +1,34 @@
+name: Publier Fléchettes Vocales 1.1.0
+on:
+  push:
+    branches: [release/v1.1.0]
+    paths: [.github/workflows/publish-v1.1.0.yml]
+concurrency: release-v1.1.0
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Vérifier et publier l’APK signé
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_COMMIT: 4c4df51b2848a428c6b0cd27ca2fba8fa4409311
+          APK_BLOB: 9d7f64f4dfeab48f3c6dac0c4699269073ff98fd
+          APK_SHA256: 8f212a8d792c20fae43b98c5e93c8e0eee0761d409ea04d8e8d7750ddcbe1dc3
+          APK: flechettes-vocales-v1.1.0.apk
+          RELEASE_NOTES: |
+            - Annonce de la volée avant confirmation et du score après validation
+            - Commandes vocales « valider », « corriger », « répète » et « stop »
+            - Lecture du tableau avec « annonce les scores » ou le bouton « Écouter les scores »
+
+            Compatible avec Android 8.0 et plus. Le même identifiant et la même clé de signature permettent la mise à jour par-dessus la version 1.0.0.
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/$APK_BLOB" --jq .content | base64 --decode > "$APK"
+          printf "%s  %s\n" "$APK_SHA256" "$APK" | sha256sum --check
+          gh release create v1.1.0 "$APK" --repo "$GITHUB_REPOSITORY" \
+            --target "$SOURCE_COMMIT" --title "Fléchettes Vocales 1.1.0" --notes "$RELEASE_NOTES"
