@@ -55,6 +55,21 @@ public final class ScoreChecks {
             ScoreInput restored = ScoreInput.parse(score.encoded(), false);
             expect(score.total == restored.total && score.hits.equals(restored.hits), "sauvegarde " + phrase);
         }
+        expect(VoiceCommand.parse("Oui, valide !") == VoiceCommand.CONFIRM, "confirmation orale");
+        expect(VoiceCommand.parse("Corriger") == VoiceCommand.CORRECT, "correction orale");
+        expect(VoiceCommand.parse("Annonce-moi le tableau des scores, s’il te plaît.") == VoiceCommand.SCORES,
+                "demande de lecture du tableau");
+        expect(VoiceCommand.parse("Peux-tu me donner les scores ?") == VoiceCommand.SCORES, "question orale");
+        expect(VoiceCommand.parse("Ne valide pas") == VoiceCommand.NONE, "une négation ne confirme pas");
+        expect(VoiceCommand.parse("Soixante points") == VoiceCommand.NONE, "un score reste une volée");
+        expect(ScoreSpeech.proposed(cricket, ScoreInput.parse("T20 D16 B", true))
+                .contains("triple 20, double 16, bulle"), "lecture des cibles au Cricket");
+        expect(ScoreSpeech.board(cricket).contains("A, 40 points, 6 cibles fermées sur sept"),
+                "lecture du tableau du Cricket");
+        Match announced = new Match(Match.Mode.X501, false, Arrays.asList("A", "B"));
+        Match.Turn scored = announced.apply(ScoreInput.parse("60", false));
+        expect(ScoreSpeech.recorded(announced, scored).contains("Il reste 441 points. À B de jouer."),
+                "annonce après validation");
         System.out.println("Vérifications des scores 501, 301, Cricket et de la dictée réussies.");
     }
 

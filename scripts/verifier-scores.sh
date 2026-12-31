@@ -7,5 +7,5 @@ trap 'rm -rf "$work"' EXIT HUP INT TERM
 source_dir="$project/app/src/main/java/io/github/sygix/flechettes"
 
 javac -encoding UTF-8 -d "$work" "$source_dir/Match.java" "$source_dir/ScoreInput.java" \
-    "$project/scripts/ScoreChecks.java"
+    "$source_dir/VoiceCommand.java" "$source_dir/ScoreSpeech.java" "$project/scripts/ScoreChecks.java"
 java -cp "$work" io.github.sygix.flechettes.ScoreChecks

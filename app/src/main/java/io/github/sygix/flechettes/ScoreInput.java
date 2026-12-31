@@ -163,7 +163,7 @@ final class ScoreInput {
                 : "Indique un total ou des cibles, par exemple « soixante » ou « T20 D16 ».");
     }
 
-    private static String normalize(String text) {
+    static String normalize(String text) {
         return Normalizer.normalize(text.toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
                 .replaceAll("\\p{M}+", "")
                 .replaceAll("[^a-z0-9]+", " ")
