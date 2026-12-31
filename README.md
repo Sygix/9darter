@@ -5,10 +5,10 @@ Application Android en français pour compter les scores au 501, au 301 et au Cr
 ## Jouer
 
 1. Choisir le mode, saisir les noms et commencer la partie.
-2. Annoncer la volée à l’ouverture du micro, ou toucher **Dicter**. **Saisir** permet de passer au clavier.
-3. Écouter la volée annoncée, puis dire **« valider »** ou **« corriger »**. L’app confirme le score à voix haute et passe au joueur suivant. Les boutons **Valider**, **Valider à la voix** et **Corriger** restent disponibles.
+2. Toucher **Activer la voix** pour le premier téléchargement d’environ 61 Mo, puis autoriser le micro. Après la configuration, le micro s’ouvre selon le réglage de la partie ou en touchant **Parler**. **Saisir** permet de passer au clavier.
+3. Dire par exemple « J’ai fait soixante-dix-huit sur cette volée ». L’app relit le score. Répondre « Oui, c’est bien ça » pour le valider, ou « Non, en fait j’ai fait soixante » pour modifier la volée avant de la valider.
 
-Dis **« annonce les scores »** quand le micro est ouvert ou touche **Écouter les scores** pour faire lire le tableau. Tu peux dire **« répète »** pendant la validation ou **« stop »** pour suspendre la dictée. L’ouverture du micro entre les volées se règle à la création d’une partie.
+Dis « On en est où ? » quand le micro est ouvert ou touche **Écouter les scores** pour faire lire le tableau. Tu peux demander de répéter ou dire « On fait une pause » pour arrêter l’écoute. L’ouverture du micro entre les volées se règle à la création d’une partie.
 
 Toucher une cellule de l’historique permet de revoir le détail d’une volée. **Annuler** corrige la dernière.
 
@@ -23,11 +23,11 @@ Toucher une cellule de l’historique permet de revoir le détail d’une volée
 
 Le 301 et le 501 démarrent en départ direct, avec sortie sur zéro. L’option **Finir sur un double** exige le détail des fléchettes pour une volée qui peut terminer la partie. Le Cricket compte les cibles du 15 au 20 et le bull. Trois marques ferment une cible. Les marques supplémentaires donnent des points tant qu’un adversaire n’a pas fermé la cible. La victoire exige de fermer toutes les cibles et d’avoir au moins autant de points que chaque adversaire.
 
-La partie et son historique sont sauvegardés sur l’appareil. Commencer une nouvelle partie remplace la précédente. La dictée et les annonces utilisent la reconnaissance vocale et la synthèse vocale d’Android en français. Leur disponibilité dépend des services installés sur l’appareil. [Reconnaissance vocale Android](https://developer.android.com/reference/android/speech/RecognizerIntent) · [Synthèse vocale Android](https://developer.android.com/reference/android/speech/tts/TextToSpeech).
+La partie et son historique sont sauvegardés sur l’appareil. Commencer une nouvelle partie remplace la précédente. La reconnaissance utilise Whisper Base multilingue et la détection de parole Silero, tous deux exécutés sur le téléphone. La connexion est nécessaire pour télécharger les modèles. L’audio du micro reste en mémoire pendant la transcription puis est libéré. Les annonces restent prises en charge par la synthèse vocale Android. [whisper.cpp](https://github.com/ggml-org/whisper.cpp) · [Silero VAD](https://github.com/snakers4/silero-vad) · [Synthèse vocale Android](https://developer.android.com/reference/android/speech/tts/TextToSpeech).
 
 ## Compiler
 
-Android 8.0 ou plus récent pour installer l’APK. Pour compiler, utiliser un JDK 17 ou 21, le SDK Android 35 et les outils de build 34.0.0. Configurer le SDK via Android Studio ou `ANDROID_HOME`.
+Android 8.0 ou plus récent pour installer l’APK sur ARM 64 bits, ARMv7 ou x86-64. Pour compiler, utiliser un JDK 17 ou 21, le SDK Android 35, les outils de build 34.0.0, le NDK 28.2.13676358 et CMake 3.22.1. Configurer le SDK via Android Studio ou `ANDROID_HOME`. CMake télécharge la version épinglée de whisper.cpp à la première compilation.
 
 ```sh
 ./gradlew :app:assembleDebug

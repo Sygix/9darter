@@ -1,10 +1,10 @@
 package io.github.sygix.flechettes;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ActivityNotFoundException;
-import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -12,7 +12,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.os.Bundle;
-import android.speech.RecognizerIntent;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -47,7 +46,7 @@ public final class MainActivity extends Activity {
     private static final int ACCENT = Color.rgb(189, 246, 106);
     private static final int INK = Color.rgb(21, 28, 15);
     private static final int ALERT = Color.rgb(255, 189, 153);
-    private static final int SPEECH = 101;
+    private static final int MICROPHONE_PERMISSION = 101;
     private static final String PREFERENCES = "darts";
     private static final String SAVED_MATCH = "match";
     private static final String AUTO_VOICE = "autoVoice";
@@ -56,6 +55,7 @@ public final class MainActivity extends Activity {
     private final List<EditText> nameFields = new ArrayList<>();
     private SharedPreferences preferences;
     private VoiceOutput speaker;
+    private LocalVoice listener;
     private Match match;
     private Match.Mode draftMode = Match.Mode.X501;
     private int draftCount = 2;
@@ -63,6 +63,10 @@ public final class MainActivity extends Activity {
     private boolean autoVoice;
     private boolean setup;
     private boolean voiceInFlight;
+    private LocalVoice.Phase voicePhase;
+    private boolean downloadingVoice;
+    private int downloadProgress;
+    private boolean clarifyRetried;
     private boolean listenQueued;
     private boolean backgrounded;
     private boolean resumed;
@@ -71,6 +75,7 @@ public final class MainActivity extends Activity {
     private String notice;
     private LinearLayout content;
     private LinearLayout entryPanel;
+    private TextView voiceIndicator;
     private ScrollView scroll;
 
     @Override
@@ -79,6 +84,7 @@ public final class MainActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(0);
         preferences = getSharedPreferences(PREFERENCES, MODE_PRIVATE);
         speaker = new VoiceOutput(this);
+        listener = new LocalVoice(this);
         Arrays.fill(draftNames, "");
         autoVoice = preferences.getBoolean(AUTO_VOICE, true);
         match = loadMatch();
@@ -90,7 +96,6 @@ public final class MainActivity extends Activity {
             draftMode = Match.Mode.valueOf(state.getString("draftMode", Match.Mode.X501.name()));
             draftCount = state.getInt("draftCount", 2);
             draftDoubleOut = state.getBoolean("draftDoubleOut");
-            voiceInFlight = state.getBoolean("voiceInFlight");
             listenQueued = state.getBoolean("listenQueued");
             String[] names = state.getStringArray("draftNames");
             if (names != null) System.arraycopy(names, 0, draftNames, 0, draftNames.length);
@@ -116,12 +121,14 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        if (!setup && entryPanel != null) renderEntry();
         maybeListen();
     }
 
     @Override
     protected void onPause() {
         resumed = false;
+        stopVoiceInteraction();
         super.onPause();
     }
 
@@ -129,12 +136,12 @@ public final class MainActivity extends Activity {
     protected void onStop() {
         super.onStop();
         backgrounded = !isFinishing() && !isChangingConfigurations()
-                && activeRound() && pending == null && !voiceInFlight;
-        stopAnnouncement();
+                && activeRound() && pending == null;
     }
 
     @Override
     protected void onDestroy() {
+        listener.close();
         speaker.close();
         super.onDestroy();
     }
@@ -153,7 +160,6 @@ public final class MainActivity extends Activity {
         state.putInt("draftCount", draftCount);
         state.putBoolean("draftDoubleOut", draftDoubleOut);
         state.putStringArray("draftNames", draftNames.clone());
-        state.putBoolean("voiceInFlight", voiceInFlight);
         state.putBoolean("listenQueued", listenQueued);
         state.putString("pending", pending == null ? null : pending.encoded());
         state.putString("pendingText", pendingText);
@@ -314,7 +320,8 @@ public final class MainActivity extends Activity {
     }
 
     private void startMatch() {
-        stopAnnouncement();
+        stopVoiceInteraction();
+        clarifyRetried = false;
         captureNames();
         hideKeyboard();
         List<String> players = new ArrayList<>();
@@ -376,17 +383,20 @@ public final class MainActivity extends Activity {
 
     private void renderEntry() {
         entryPanel.removeAllViews();
+        voiceIndicator = null;
         if (match.winner() >= 0) {
             entryPanel.addView(text("Partie terminée", 13, ACCENT, true));
             section(entryPanel, text(match.names.get(match.winner()) + " remporte la partie", 23, TEXT, true), 4);
             renderNotice();
-            section(entryPanel, button("Demander les scores à la voix", false, this::listen), 10);
+            renderVoiceStatus();
+            section(entryPanel, voiceButton("Demander les scores à la voix", false), 10);
             return;
         }
 
         entryPanel.addView(text("TOUR " + match.round(), 12, ACCENT, true));
         section(entryPanel, text(match.names.get(match.currentPlayer()) + " joue", 24, TEXT, true), 4);
         renderNotice();
+        renderVoiceStatus();
         if (pending != null) {
             section(entryPanel, text("À confirmer  ·  " + pending.label(), 18, TEXT, true), 8);
             if (pendingText != null) {
@@ -394,7 +404,7 @@ public final class MainActivity extends Activity {
             }
             LinearLayout actions = row();
             weighted(actions, button("Valider", true, () -> commitPending(false)), 8);
-            weighted(actions, button("Valider à la voix", false, this::listen), 8);
+            weighted(actions, voiceButton("Répondre à la voix", false), 8);
             section(entryPanel, actions, 12);
             LinearLayout corrections = row();
             weighted(corrections, button("Corriger", false, this::showManual), 8);
@@ -402,18 +412,56 @@ public final class MainActivity extends Activity {
             section(entryPanel, corrections, 7);
             return;
         }
-        String example = match.cricket() ? "« Triple vingt, double seize, bull »"
-                : match.doubleOut ? "« Soixante » ou « double seize » pour finir"
-                : "« Soixante » ou « triple vingt, double seize »";
+        String example = match.cricket() ? "« J’ai fait un triple vingt et un double seize »"
+                : match.doubleOut ? "« J’ai fait soixante » ou « j’ai fini sur double seize »"
+                : "« J’ai fait soixante-dix-huit sur cette volée »";
         section(entryPanel, text(example, 14, MUTED, false), 6);
-        section(entryPanel, text("Dis « annonce les scores » pour écouter le tableau.", 13, MUTED, false), 4);
+        section(entryPanel, text("Tu peux aussi demander « On en est où ? »", 13, MUTED, false), 4);
         LinearLayout actions = row();
-        TextView mic = button("Dicter", true, this::listen);
-        mic.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_mic, 0, 0, 0);
-        mic.setCompoundDrawablePadding(dp(7));
+        TextView mic = voiceButton("Parler", true);
         weighted(actions, mic, 8);
         weighted(actions, button("Saisir", false, this::showManual), 8);
         section(entryPanel, actions, 12);
+    }
+
+    private TextView voiceButton(String label, boolean primary) {
+        if (voiceInFlight) return button("Arrêter", false, () -> {
+            stopVoiceInteraction();
+            showNotice("Micro arrêté. Tu peux reprendre en touchant « Parler ».");
+        });
+        if (downloadingVoice) {
+            TextView waiting = button("Téléchargement…", false, () -> {});
+            waiting.setEnabled(false);
+            return waiting;
+        }
+        TextView mic = button(listener.available() ? label : "Activer la voix", primary, this::requestVoice);
+        if (primary) {
+            mic.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_mic, 0, 0, 0);
+            mic.setCompoundDrawablePadding(dp(7));
+        }
+        return mic;
+    }
+
+    private void renderVoiceStatus() {
+        String status;
+        if (downloadingVoice) {
+            status = downloadStatus();
+        } else if (voiceInFlight) {
+            status = switch (voicePhase) {
+                case LOADING -> "Préparation de Whisper…";
+                case LISTENING -> "Micro ouvert";
+                case TRANSCRIBING -> "Transcription sur le téléphone…";
+            };
+        } else {
+            return;
+        }
+        voiceIndicator = text(status, 14, ACCENT, true);
+        if (!downloadingVoice) voiceIndicator.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        section(entryPanel, voiceIndicator, 7);
+    }
+
+    private String downloadStatus() {
+        return "Téléchargement du modèle · " + downloadProgress + " %";
     }
 
     private void renderNotice() {
@@ -482,6 +530,10 @@ public final class MainActivity extends Activity {
     }
 
     private void showTurn(Match.Turn turn) {
+        if (voiceInFlight) {
+            stopVoiceInteraction();
+            renderEntry();
+        }
         String description = turn.bust() ? "Bust. " + turn.scoreAfter() + " restants."
                 : match.cricket() ? turn.scored() + " point(s), " + turn.marksAdded() + " marque(s)."
                 : turn.scored() + " point(s), " + turn.scoreAfter() + " restants.";
@@ -493,7 +545,8 @@ public final class MainActivity extends Activity {
     }
 
     private void newMatch() {
-        stopAnnouncement();
+        stopVoiceInteraction();
+        renderEntry();
         if (match.winner() < 0 && !match.turns().isEmpty()) {
             new AlertDialog.Builder(this)
                     .setTitle("Commencer une nouvelle partie ?")
@@ -517,7 +570,8 @@ public final class MainActivity extends Activity {
     }
 
     private void undo() {
-        stopAnnouncement();
+        stopVoiceInteraction();
+        renderEntry();
         new AlertDialog.Builder(this)
                 .setTitle("Annuler la dernière volée ?")
                 .setNegativeButton("Garder", null)
@@ -540,24 +594,33 @@ public final class MainActivity extends Activity {
         return !setup && match != null && !voiceInFlight;
     }
 
+    private boolean hasMicrophonePermission() {
+        return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    }
+
     private boolean readyToLaunchVoice() {
-        return listenQueued && resumed && hasWindowFocus() && canListen();
+        return listenQueued && resumed && hasWindowFocus() && canListen()
+                && listener.available() && hasMicrophonePermission();
     }
 
     private void maybeListen() {
-        if (!readyToLaunchVoice()) return;
-        content.post(() -> {
-            if (readyToLaunchVoice()) listen();
-        });
+        if (readyToLaunchVoice()) {
+            content.post(() -> {
+                if (readyToLaunchVoice()) startListening();
+            });
+        }
     }
 
-    private void stopAnnouncement() {
+    private void stopVoiceInteraction() {
         listenQueued = false;
         speaker.cancel();
+        if (voiceInFlight) listener.cancel();
+        voiceInFlight = false;
     }
 
     private void announce(String message, boolean listenAfter) {
-        listenQueued = false;
+        stopVoiceInteraction();
+        if (!setup) renderEntry();
         speaker.say(message, spoken -> {
             if (!spoken) {
                 Toast.makeText(this, "La synthèse vocale en français est indisponible.", Toast.LENGTH_SHORT).show();
@@ -569,61 +632,92 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void listen() {
-        if (!canListen()) return;
-        stopAnnouncement();
-        String prompt;
-        if (pending != null) {
-            prompt = "Dis « valider », « corriger » ou « annonce les scores »";
-        } else if (activeRound()) {
-            prompt = "Dicte la volée de " + match.names.get(match.currentPlayer()) + " ou demande les scores";
+    private void requestVoice() {
+        if (!canListen() || downloadingVoice) return;
+        stopVoiceInteraction();
+        clarifyRetried = false;
+        if (!listener.available()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Activer la voix locale")
+                    .setMessage("Téléchargement unique d’environ 61 Mo. Ensuite, Whisper transcrit sur cet appareil, sans envoyer l’audio.")
+                    .setNegativeButton("Plus tard", null)
+                    .setPositiveButton("Télécharger", (dialog, which) -> downloadVoice())
+                    .show();
+        } else if (!hasMicrophonePermission()) {
+            requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, MICROPHONE_PERMISSION);
         } else {
-            prompt = "Dis « annonce les scores »";
-        }
-        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fr-FR")
-                .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                .putExtra(RecognizerIntent.EXTRA_PROMPT, prompt);
-        try {
-            voiceInFlight = true;
-            startActivityForResult(intent, SPEECH);
-        } catch (ActivityNotFoundException | SecurityException unavailable) {
-            voiceInFlight = false;
-            notice = "La reconnaissance vocale Android est indisponible sur cet appareil. Tu peux saisir le score.";
-            renderEntry();
+            listenQueued = true;
+            maybeListen();
         }
     }
 
+    private void downloadVoice() {
+        downloadingVoice = true;
+        downloadProgress = 0;
+        showNotice(null);
+        listener.download(percent -> {
+            downloadProgress = percent;
+            if (!setup && voiceIndicator != null) voiceIndicator.setText(downloadStatus());
+        }, success -> {
+            downloadingVoice = false;
+            if (setup) return;
+            showNotice(success ? "La voix locale est prête." : "Le téléchargement a échoué. Tu peux réessayer.");
+            if (success && resumed && hasWindowFocus()) requestVoice();
+        });
+    }
+
     @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != SPEECH) return;
-        voiceInFlight = false;
-        if (!canListen() || resultCode == RESULT_CANCELED) return;
-        List<String> results = resultCode == RESULT_OK && data != null
-                ? data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS) : null;
-        List<String> phrases = new ArrayList<>();
-        if (results != null) {
-            for (String result : results) {
-                if (result != null && !result.trim().isEmpty()) phrases.add(result);
-            }
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != MICROPHONE_PERMISSION || !canListen()) return;
+        if (hasMicrophonePermission()) {
+            listenQueued = true;
+            maybeListen();
+        } else {
+            showNotice("Autorise le micro dans les paramètres Android pour parler. La saisie au clavier est disponible.");
         }
-        if (phrases.isEmpty()) {
-            showNotice("Aucune phrase reconnue. Tu peux réessayer avec le micro.");
+    }
+
+    private void startListening() {
+        stopVoiceInteraction();
+        voiceInFlight = true;
+        voicePhase = LocalVoice.Phase.LOADING;
+        showNotice(null);
+        listener.listen(new LocalVoice.Listener() {
+            @Override
+            public void onPhase(LocalVoice.Phase phase) {
+                voicePhase = phase;
+                renderEntry();
+            }
+
+            @Override
+            public void onText(String transcript) {
+                voiceInFlight = false;
+                acceptTranscript(transcript);
+            }
+
+            @Override
+            public void onError(String message) {
+                voiceInFlight = false;
+                showNotice(message);
+            }
+        });
+    }
+
+    void acceptTranscript(String transcript) {
+        if (!canListen()) return;
+        if (transcript.isEmpty()) {
+            showNotice("Je n’ai pas entendu de phrase. Tu peux reprendre en touchant « Parler ».");
             return;
         }
-        String best = phrases.get(0);
-        // A lower-ranked alternative can be a score, but it never confirms or discards a volée.
-        VoiceCommand command = VoiceCommand.parse(best);
+        VoiceCommand command = NaturalVoice.command(transcript);
         if (command != VoiceCommand.NONE) {
+            clarifyRetried = false;
             handleCommand(command);
-        } else if (pending != null) {
-            showNotice("Entendu « " + best + " ». Dis « valider » ou « corriger ».");
         } else if (activeRound()) {
-            proposeFromSpeech(phrases);
+            proposeFromSpeech(transcript);
         } else {
-            showNotice("Dis « annonce les scores » pour écouter les résultats.");
+            showNotice("Tu peux demander « On en est où ? » pour écouter les résultats.");
         }
     }
 
@@ -633,7 +727,7 @@ public final class MainActivity extends Activity {
                 showNotice(null);
                 announce(ScoreSpeech.board(match), activeRound());
             }
-            case STOP -> showNotice("Micro arrêté. Appuie sur un bouton de dictée pour reprendre.");
+            case STOP -> showNotice("Micro arrêté. Tu peux reprendre en touchant « Parler ».");
             case CONFIRM -> {
                 if (pending == null) showNotice("Dicte d’abord une volée à valider.");
                 else commitPending(true);
@@ -643,7 +737,7 @@ public final class MainActivity extends Activity {
                     showNotice("Dicte d’abord la volée.");
                 } else {
                     discardPending();
-                    announce("Dicte à nouveau la volée.", true);
+                    announce("Quel score veux-tu compter ?", true);
                 }
             }
             case REPEAT -> {
@@ -654,20 +748,25 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void proposeFromSpeech(List<String> phrases) {
-        String error = null;
-        for (String phrase : phrases) {
-            try {
-                pending = checkedInput(phrase);
-                pendingText = phrase;
-                showNotice(null);
-                announce(ScoreSpeech.proposed(match, pending), true);
-                return;
-            } catch (IllegalArgumentException invalid) {
-                if (error == null) error = "Entendu « " + phrase + " ». " + invalid.getMessage();
+    private void proposeFromSpeech(String transcript) {
+        try {
+            ScoreInput score = NaturalVoice.score(transcript, match.cricket());
+            match.validate(score);
+            pending = score;
+            pendingText = transcript;
+            clarifyRetried = false;
+            showNotice(null);
+            announce(ScoreSpeech.proposed(match, pending), true);
+        } catch (IllegalArgumentException invalid) {
+            String hint = pending == null ? invalid.getMessage()
+                    : "Dis-moi si le score affiché est bon ou donne-moi un autre score.";
+            showNotice("Entendu « " + transcript + " ». " + hint);
+            if (!clarifyRetried) {
+                clarifyRetried = true;
+                announce(pending == null ? "Je n’ai pas compris la volée. Quel score veux-tu compter ?"
+                        : "Le score affiché est-il correct ? Tu peux aussi me donner le nouveau score.", true);
             }
         }
-        showNotice(error);
     }
 
     private void showNotice(String message) {
@@ -676,7 +775,7 @@ public final class MainActivity extends Activity {
     }
 
     private void discardPending() {
-        stopAnnouncement();
+        stopVoiceInteraction();
         pending = null;
         pendingText = null;
         showNotice(null);
@@ -690,7 +789,7 @@ public final class MainActivity extends Activity {
 
     private void showManual() {
         if (match.winner() >= 0) return;
-        stopAnnouncement();
+        stopVoiceInteraction();
         LinearLayout body = column();
         body.setPadding(dp(22), dp(10), dp(22), 0);
         EditText manual = field(match.cricket() ? "T20 D16 B" : "60 ou T20 D16", InputType.TYPE_CLASS_TEXT);

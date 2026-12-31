@@ -13,7 +13,7 @@ final class ScoreSpeech {
             call = darts.toString();
             if (!match.cricket()) call += ". Total, " + points(input.total);
         }
-        return match.names.get(match.currentPlayer()) + ". " + call + ". Dis valider ou corriger.";
+        return match.names.get(match.currentPlayer()) + ". " + call + ". Tu confirmes la volée ?";
     }
 
     static String recorded(Match match, Match.Turn turn) {

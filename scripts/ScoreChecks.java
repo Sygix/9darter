@@ -70,11 +70,56 @@ public final class ScoreChecks {
         Match.Turn scored = announced.apply(ScoreInput.parse("60", false));
         expect(ScoreSpeech.recorded(announced, scored).contains("Il reste 441 points. À B de jouer."),
                 "annonce après validation");
+        expect(NaturalVoice.score("Alors j’ai fait soixante-dix-huit sur cette volée.", false).total == 78,
+                "phrase de score complète");
+        expect(NaturalVoice.score("J'ai fait 70-18 sur cette volée.", false).total == 78,
+                "nombre français séparé par la transcription");
+        expect(NaturalVoice.score("Ça fait 60 pour moi, tu peux noter ça ?", false).total == 60,
+                "demande de saisie complète");
+        expect(NaturalVoice.score("Non, en fait j’ai fait cinquante.", false).total == 50, "score corrigé");
+        expect(NaturalVoice.score("Non, c’était pas ça. J’ai fait quatre-vingt-dix.", false).total == 90,
+                "correction avec une phrase d’introduction");
+        expect(NaturalVoice.score("J’ai fini sur double seize.", false).hits.get(0).multiplier() == 2,
+                "sortie sur double dictée");
+        expect(NaturalVoice.score("J’ai touché deux fois le vingt et une fois le dix-neuf.", true).hits.size() == 3,
+                "cibles répétées");
+        expect(NaturalVoice.score("J’ai fait un triple vingt-puy en double-seize.", true).hits.size() == 2,
+                "enchaînement de cibles dans la transcription");
+        expect(NaturalVoice.score("J’ai fait un triple vingt, un double seize puis j’ai raté la dernière.", true)
+                .hits.get(2).number() == 0, "fléchette ratée dans une phrase");
+        expect(NaturalVoice.command("Oui c’est bien ça.") == VoiceCommand.CONFIRM, "confirmation libre");
+        expect(NaturalVoice.command("Parfait, tu peux le noter.") == VoiceCommand.CONFIRM, "demande de confirmation");
+        expect(NaturalVoice.command("On en est où ?") == VoiceCommand.SCORES, "question de tableau");
+        expect(NaturalVoice.command("On fait une pause.") == VoiceCommand.STOP, "arrêt naturel");
+        expect(NaturalVoice.command("En fait une pause.") == VoiceCommand.STOP, "arrêt après transcription");
+        expect(NaturalVoice.command("Non, ce n’est pas ça.") == VoiceCommand.CORRECT, "refus naturel");
+        expect(NaturalVoice.command("Ne valide pas le score.") == VoiceCommand.NONE, "négation");
+        reject(() -> NaturalVoice.score("Il me reste soixante.", false));
+        reject(() -> NaturalVoice.score("Non, pas soixante.", false));
+        checkSegmentation();
         System.out.println("Vérifications des scores 501, 301, Cricket et de la dictée réussies.");
     }
 
     private static void play(Match match, String... inputs) {
         for (String input : inputs) match.apply(ScoreInput.parse(input, match.cricket()));
+    }
+
+    private static void checkSegmentation() {
+        short[] frame = new short[SpeechSegmenter.FRAME_SAMPLES];
+        SpeechSegmenter segments = new SpeechSegmenter();
+        for (int i = 0; i < 10; i++) {
+            expect(segments.accept(frame, 0.1f) == SpeechSegmenter.State.WAITING, "bruit avant parole");
+        }
+        expect(segments.accept(frame, 0.85f) == SpeechSegmenter.State.WAITING, "bruit bref");
+        expect(segments.accept(frame, 0.1f) == SpeechSegmenter.State.WAITING, "fin du bruit bref");
+        segments.accept(frame, 0.8f);
+        expect(segments.accept(frame, 0.8f) == SpeechSegmenter.State.SPEECH, "début de phrase");
+        segments.accept(frame, 0.8f);
+        for (int i = 0; i < 13; i++) {
+            expect(segments.accept(frame, 0.05f) == SpeechSegmenter.State.SPEECH, "pause courte");
+        }
+        expect(segments.accept(frame, 0.05f) == SpeechSegmenter.State.COMPLETE, "fin de phrase");
+        expect(segments.utterance().length == 11 * frame.length, "pré-enregistrement et fin de phrase");
     }
 
     private static void expect(boolean result, String name) {
