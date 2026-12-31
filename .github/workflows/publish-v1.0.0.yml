@@ -1,0 +1,36 @@
+name: Publier Fléchettes Vocales 1.0.0
+on:
+  push:
+    branches: [release/v1.0.0]
+    paths: [.github/workflows/publish-v1.0.0.yml]
+concurrency: release-v1.0.0
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Vérifier et publier l’APK signé
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_COMMIT: eaa88d48b5aa4aa336dfbe8b65296c419c8d59e5
+          APK_BLOB: 2f32e0ec7f5d77f934168931eb1a42fe16b16baa
+          APK_SHA256: 48f9f96ba98b443431c86259bcb10e8197a1acc8bf7ffcc31179da9336f27477
+          APK: flechettes-vocales-v1.0.0.apk
+          RELEASE_NOTES: |
+            Première version de Fléchettes Vocales pour Android 8.0 et plus.
+
+            - 501, 301 et Cricket
+            - Dictée des scores en français, confirmation de la volée et saisie manuelle
+            - Tableau des scores, historique sauvegardé et annulation de la dernière volée
+
+            Télécharge l’APK signé ci-dessous pour installer l’application.
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/$APK_BLOB" --jq .content | base64 --decode > "$APK"
+          printf "%s  %s\n" "$APK_SHA256" "$APK" | sha256sum --check
+          gh release create v1.0.0 "$APK" --repo "$GITHUB_REPOSITORY" \
+            --target "$SOURCE_COMMIT" --title "Fléchettes Vocales 1.0.0" --notes "$RELEASE_NOTES"
