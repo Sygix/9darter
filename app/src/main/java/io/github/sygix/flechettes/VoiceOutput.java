@@ -50,6 +50,7 @@ final class VoiceOutput {
         if (closed) return;
         initialised = true;
         if (status == TextToSpeech.SUCCESS) {
+            engine.setSpeechRate(1.08f);
             engine.setAudioAttributes(new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)

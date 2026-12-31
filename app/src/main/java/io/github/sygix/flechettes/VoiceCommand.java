@@ -1,7 +1,7 @@
 package io.github.sygix.flechettes;
 
 enum VoiceCommand {
-    CONFIRM, CORRECT, SCORES, REPEAT, STOP, NONE;
+    CONFIRM, CORRECT, UNDO, SCORES, FINISH, REPEAT, STOP, NONE;
 
     static VoiceCommand parse(String text) {
         String words = ScoreInput.normalize(text)

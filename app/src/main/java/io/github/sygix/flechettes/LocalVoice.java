@@ -58,11 +58,11 @@ final class LocalVoice {
         });
     }
 
-    void listen(Listener listener) {
+    void listen(boolean cricket, Listener listener) {
         if (closed || active != null) return;
         Capture capture = new Capture(listener);
         active = capture;
-        worker.execute(() -> runCapture(capture));
+        worker.execute(() -> runCapture(capture, cricket));
     }
 
     void cancel() {
@@ -80,12 +80,11 @@ final class LocalVoice {
         worker.shutdown();
     }
 
-    private void runCapture(Capture capture) {
+    private void runCapture(Capture capture, boolean cricket) {
         String text = "";
         String error = null;
         try {
             if (model == 0) {
-                phase(capture, Phase.LOADING);
                 model = NativeWhisper.open(models.speechPath(), models.vadPath());
                 if (model == 0) throw new IOException("Le modèle vocal n’a pas pu être chargé.");
             }
@@ -95,9 +94,10 @@ final class LocalVoice {
             if (samples != null && !capture.cancelled) {
                 phase(capture, Phase.TRANSCRIBING);
                 int threads = Math.min(4, Runtime.getRuntime().availableProcessors());
-                byte[] result = NativeWhisper.transcribe(model, samples, threads);
-                if (result == null) throw new IOException("La transcription a échoué.");
-                text = new String(result, StandardCharsets.UTF_8).trim();
+                text = transcribe(samples, threads, true);
+                if (!capture.cancelled && NaturalVoice.retryWithMoreContext(text, cricket)) {
+                    text = transcribe(samples, threads, false);
+                }
             }
         } catch (SecurityException unavailable) {
             error = "Le micro est indisponible. Autorise son accès ou utilise la saisie manuelle.";
@@ -108,6 +108,12 @@ final class LocalVoice {
             error = "La voix locale n’a pas pu analyser cette phrase. Réessaie ou saisis le score.";
         }
         finish(capture, text, error);
+    }
+
+    private String transcribe(short[] samples, int threads, boolean quick) throws IOException {
+        byte[] result = NativeWhisper.transcribe(model, samples, threads, quick);
+        if (result == null) throw new IOException("La transcription a échoué.");
+        return new String(result, StandardCharsets.UTF_8).trim();
     }
 
     private short[] record(Capture capture) throws IOException {
@@ -147,7 +153,10 @@ final class LocalVoice {
             if (voice < 0) throw new IOException("La détection de la voix a échoué.");
             switch (segments.accept(frame, voice)) {
                 case COMPLETE -> { return segments.utterance(); }
-                case SILENT -> { return null; }
+                case SILENT -> {
+                    segments.reset();
+                    NativeWhisper.resetVoiceActivity(model);
+                }
                 default -> { }
             }
         }

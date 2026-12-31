@@ -1,5 +1,6 @@
 package io.github.sygix.flechettes;
 
+import java.util.List;
 import java.util.StringJoiner;
 
 final class ScoreSpeech {
@@ -17,16 +18,51 @@ final class ScoreSpeech {
     }
 
     static String recorded(Match match, Match.Turn turn) {
-        String speech = match.names.get(turn.player()) + ". ";
+        String player = match.names.get(turn.player());
+        String speech;
         if (match.cricket()) {
-            speech += points(turn.scored()) + " et " + quantity(turn.marksAdded(), "marque")
-                    + " sur cette volée. Total, " + points(turn.scoreAfter()) + ".";
+            speech = player + ", " + quantity(turn.marksAdded(), "marque");
+            if (turn.scored() != 0) speech += " et " + points(turn.scored());
+            speech += ".";
         } else {
-            speech += turn.bust() ? "Volée annulée. " : "Score validé, " + points(turn.scored()) + ". ";
-            speech += "Il reste " + points(turn.scoreAfter()) + ".";
+            speech = turn.bust() ? "Volée annulée pour " + player + "."
+                    : points(turn.scored()) + " pour " + player + ".";
         }
-        if (match.winner() >= 0) return speech + " Tu remportes la partie.";
-        return speech + " À " + match.names.get(match.currentPlayer()) + " de jouer.";
+        if (match.winner() >= 0) return speech + " Partie gagnée.";
+        if (match.cricket()) return speech + " À " + match.names.get(match.currentPlayer()) + ".";
+        return speech + " " + nextX01(match, false);
+    }
+
+    static String finish(Match match) {
+        if (match.winner() >= 0) return board(match);
+        if (!match.cricket()) return nextX01(match, true);
+        int player = match.currentPlayer();
+        String name = match.names.get(player);
+        StringJoiner open = new StringJoiner(", ");
+        for (int i = 0; i < Match.CRICKET_TARGETS.length; i++) {
+            int missing = 3 - match.marks[player][i];
+            if (missing > 0) {
+                int target = Match.CRICKET_TARGETS[i];
+                open.add(quantity(missing, "marque") + " sur " + (target == 25 ? "la bulle" : "le " + target));
+            }
+        }
+        int bestScore = 0;
+        for (int score : match.scores) bestScore = Math.max(bestScore, score);
+        int gap = bestScore - match.scores[player];
+        String needed = open.length() == 0 ? "Toutes les cibles sont fermées."
+                : "Il reste " + open + " pour fermer les cibles.";
+        return name + ". " + needed + (gap == 0 ? "" : " Il manque " + points(gap) + " pour revenir au score de tête.");
+    }
+
+    private static String nextX01(Match match, boolean requested) {
+        int player = match.currentPlayer();
+        int remaining = match.scores[player];
+        String cue = match.names.get(player) + ", " + remaining + " à faire.";
+        List<ScoreInput.Hit> checkout = Checkout.route(remaining, match.doubleOut);
+        if (checkout.isEmpty()) return requested ? cue + " Pas de sortie en trois fléchettes." : cue;
+        StringJoiner darts = new StringJoiner(", puis ");
+        for (ScoreInput.Hit hit : checkout) darts.add(target(hit));
+        return cue + " Pour finir, " + darts + ".";
     }
 
     static String board(Match match) {

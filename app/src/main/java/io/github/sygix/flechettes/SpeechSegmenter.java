@@ -6,16 +6,16 @@ final class SpeechSegmenter {
     static final int SAMPLE_RATE = 16_000;
     static final int FRAME_SAMPLES = 1024;
     private static final int PRE_ROLL = 6;
-    private static final int START_LIMIT = 250;
     private static final int MAX_SPEECH_FRAMES = 240;
-    private static final int END_PAUSE_FRAMES = 14;
+    private static final int END_PAUSE_FRAMES = 10;
     private static final int MIN_VOICED_FRAMES = 3;
 
     enum State { WAITING, SPEECH, COMPLETE, SILENT }
 
     private final short[] preRoll = new short[PRE_ROLL * FRAME_SAMPLES];
     private final short[] audio = new short[(MAX_SPEECH_FRAMES + PRE_ROLL) * FRAME_SAMPLES];
-    private int framesSeen;
+    private int preRollPosition;
+    private int preRollCount;
     private int consecutiveVoiced;
     private int totalVoiced;
     private int quietFrames;
@@ -23,22 +23,19 @@ final class SpeechSegmenter {
     private boolean started;
 
     State accept(short[] frame, float probability) {
-        framesSeen++;
         if (!started) {
-            int position = (framesSeen - 1) % PRE_ROLL;
-            System.arraycopy(frame, 0, preRoll, position * FRAME_SAMPLES, FRAME_SAMPLES);
+            System.arraycopy(frame, 0, preRoll, preRollPosition * FRAME_SAMPLES, FRAME_SAMPLES);
+            preRollPosition = (preRollPosition + 1) % PRE_ROLL;
+            preRollCount = Math.min(preRollCount + 1, PRE_ROLL);
             consecutiveVoiced = probability >= 0.58f ? consecutiveVoiced + 1 : 0;
-            if (consecutiveVoiced < 2) {
-                return framesSeen >= START_LIMIT ? State.SILENT : State.WAITING;
-            }
-            int count = Math.min(framesSeen, PRE_ROLL);
-            for (int i = 0; i < count; i++) {
-                int source = (framesSeen - count + i) % PRE_ROLL;
+            if (consecutiveVoiced < 2) return State.WAITING;
+            for (int i = 0; i < preRollCount; i++) {
+                int source = (preRollPosition - preRollCount + PRE_ROLL + i) % PRE_ROLL;
                 System.arraycopy(preRoll, source * FRAME_SAMPLES, audio, i * FRAME_SAMPLES, FRAME_SAMPLES);
             }
             started = true;
             totalVoiced = consecutiveVoiced;
-            recordedFrames = count;
+            recordedFrames = preRollCount;
             return State.SPEECH;
         }
 
@@ -54,6 +51,16 @@ final class SpeechSegmenter {
             return totalVoiced >= MIN_VOICED_FRAMES ? State.COMPLETE : State.SILENT;
         }
         return State.SPEECH;
+    }
+
+    void reset() {
+        started = false;
+        preRollPosition = 0;
+        preRollCount = 0;
+        consecutiveVoiced = 0;
+        totalVoiced = 0;
+        quietFrames = 0;
+        recordedFrames = 0;
     }
 
     short[] utterance() {

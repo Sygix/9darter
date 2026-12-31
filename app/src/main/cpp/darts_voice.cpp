@@ -80,7 +80,7 @@ Java_io_github_sygix_flechettes_NativeWhisper_voiceProbability(
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_io_github_sygix_flechettes_NativeWhisper_transcribe(
-        JNIEnv *env, jclass, jlong handle, jshortArray audio, jint threads) {
+        JNIEnv *env, jclass, jlong handle, jshortArray audio, jint threads, jboolean quick) {
     int length = env->GetArrayLength(audio);
     if (length <= 0 || length > max_samples) return nullptr;
 
@@ -104,6 +104,12 @@ Java_io_github_sygix_flechettes_NativeWhisper_transcribe(
     params.print_special = false;
     params.greedy.best_of = 1;
     params.temperature_inc = 0.0f;
+    // Each encoder frame represents 20 ms. Give short turns a quiet tail
+    // without encoding the whole 30-second window.
+    if (quick) {
+        params.audio_ctx = std::min(whisper_n_audio_ctx(model(handle)->speech.get()),
+                (length + 319) / 320 + 288);
+    }
     params.initial_prompt = "Nous jouons aux fléchettes. Volée, cricket, bull, double bull, simple, double et triple.";
 
     auto *speech = model(handle)->speech.get();

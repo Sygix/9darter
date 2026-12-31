@@ -5,10 +5,12 @@ Application Android en français pour compter les scores au 501, au 301 et au Cr
 ## Jouer
 
 1. Choisir le mode, saisir les noms et commencer la partie.
-2. Toucher **Activer la voix** pour le premier téléchargement d’environ 61 Mo, puis autoriser le micro. Après la configuration, le micro s’ouvre selon le réglage de la partie ou en touchant **Parler**. **Saisir** permet de passer au clavier.
-3. Dire par exemple « J’ai fait soixante-dix-huit sur cette volée ». L’app relit le score. Répondre « Oui, c’est bien ça » pour le valider, ou « Non, en fait j’ai fait soixante » pour modifier la volée avant de la valider.
+2. Toucher **Activer la voix** pour le premier téléchargement d’environ 61 Mo, puis autoriser le micro. Après la configuration, démarrer le mode vocal en touchant **Parler** ou en activant son démarrage automatique dans les réglages de la partie.
+3. Dire par exemple « J’ai fait trois fois triple 20 ». L’app compte la volée, annonce le score et écoute le joueur suivant. Dire « Non, en fait j’ai fait soixante » remplace la dernière volée enregistrée. « Annule la dernière volée » revient au joueur précédent.
 
-Dis « On en est où ? » quand le micro est ouvert ou touche **Écouter les scores** pour faire lire le tableau. Tu peux demander de répéter ou dire « On fait une pause » pour arrêter l’écoute. L’ouverture du micro entre les volées se règle à la création d’une partie.
+Dis « On en est où ? » pour faire lire le tableau ou « Combien pour finir ? » pour entendre le reste et une sortie possible. En 301 ou 501, l’app annonce aussi le reste du joueur suivant et une combinaison quand il peut terminer en trois fléchettes, en tenant compte de l’option **Finir sur un double**.
+
+Le mode vocal attend la prochaine volée, même après un silence prolongé. Il garde l’écran allumé pendant la partie lorsque l’app est au premier plan. Dire « On fait une pause » ou toucher **Pause vocale** suspend l’écoute et rétablit la mise en veille normale. **Saisir** permet de passer au clavier. L’option **Confirmer chaque volée parlée** demande une validation à voix haute avant chaque enregistrement.
 
 Toucher une cellule de l’historique permet de revoir le détail d’une volée. **Annuler** corrige la dernière.
 

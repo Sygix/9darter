@@ -62,6 +62,10 @@ final class Match {
         return Collections.unmodifiableList(new ArrayList<>(turns));
     }
 
+    Turn lastTurn() {
+        return turns.isEmpty() ? null : turns.get(turns.size() - 1);
+    }
+
     void validate(ScoreInput input) {
         if (winner >= 0) throw new IllegalArgumentException("La partie est terminée.");
         if (cricket()) {
@@ -84,6 +88,13 @@ final class Match {
         turns.clear();
         resetBoard();
         for (Turn turn : previous) apply(turn.input());
+    }
+
+    Match beforeLastTurn() {
+        if (turns.isEmpty()) throw new IllegalArgumentException("Aucune volée à corriger.");
+        Match previous = new Match(mode, doubleOut, names);
+        for (int i = 0; i < turns.size() - 1; i++) previous.apply(turns.get(i).input());
+        return previous;
     }
 
     private Turn applyX01(ScoreInput input) {

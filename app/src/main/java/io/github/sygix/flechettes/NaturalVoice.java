@@ -6,19 +6,31 @@ import java.util.regex.Pattern;
 final class NaturalVoice {
     private static final String FILLER = "^(?:(?:euh|heu|alors|allez|bon|ok|d accord|bien|eh bien|du coup|donc) )+";
     private static final String COURTESY = " (?:s il te plait|s il vous plait|merci)$";
-    private static final String SCORE_PREFIX = "^(?:j ai (?:(?:fait|marque|mis|touche|compte|obtenu|dit) |fini (?:sur|avec) )?"
-            + "|j en ai (?:fait|marque|mis) |(?:ca|cela) (?:me )?(?:fait|donne) |"
+    private static final Pattern SCORE_PREFIX = Pattern.compile(
+            "^(?:j ai (?:(?:fai[st]|marque|mis|touche|compte|obtenu|dit) |fini (?:sur|avec) )?"
+            + "|j en ai (?:fai[st]|marque|mis) |(?:ca|cela) (?:me )?(?:fait|donne) |"
             + "ma volee (?:fait|vaut) |(?:j annonce|je marque) |(?:note|enregistre|ajoute)(?: moi)? "
             + "|(?:tu peux|peux tu) (?:me )?(?:noter|enregistrer|ajouter) "
-            + "|(?:le )?(?:score|total)(?: de la volee)?(?: est de)? )";
+            + "|(?:le )?(?:score|total)(?: de la volee)?(?: est de)? )");
     private static final String SCORE_SUFFIX = "(?: (?:pour moi|cette fois|en tout|au total"
             + "|(?:pour|sur) (?:cette|la) volee|sur (?:ce|le) tour"
             + "|(?:tu peux|peux tu) (?:le |la |me |l )?(?:noter|enregistrer|valider)"
             + "(?: ca| la volee| le score)?))+$";
-    private static final Pattern REPEATED_TARGET = Pattern.compile(
-            "(?<![a-z0-9])(?<count>une|un|deux|trois|1|2|3) fois (?:le |la |un |une )?"
-                    + "(?<target>15|16|17|18|19|20|vingt|dix neuf|dix huit|dix sept|seize|quinze|bull|bulle)"
-                    + "(?![a-z0-9])");
+    private static final String COUNT = "(\\d+|une?|deux|trois|quatre|cinq|six|sept|huit|neuf|dix)";
+    private static final String NUMBER = "(?:\\d{1,2}|dix sept|dix huit|dix neuf|vingt cinq|vingt|"
+            + "une?|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|treize|quatorze|quinze|seize)";
+    private static final String TARGET = "(?:[sdt]\\d{1,2}|(?:simple|double|triple)s? ?" + NUMBER
+            + "|(?:double )?bulles?|(?:double )?bull|" + NUMBER + ")";
+    private static final Pattern TIMES_FIRST = Pattern.compile(
+            "(?<![a-z0-9])" + COUNT + " ?(?:fois|x) ?(?:le |la |un |une |de |du )?(" + TARGET + ")(?![a-z0-9])");
+    private static final Pattern TIMES_LAST = Pattern.compile(
+            "(?<![a-z0-9])(" + TARGET + ") " + COUNT + " ?(?:fois|x)(?![a-z0-9])");
+    private static final Pattern PLURAL_TARGET = Pattern.compile(
+            "(?<![a-z0-9])" + COUNT + " ((?:simples|doubles|triples) " + NUMBER + "|bulls|bulles)(?![a-z0-9])");
+    private static final Pattern CORRECTION = Pattern.compile("^(?:(?:non|attends|en fait|plutot|rectification"
+            + "|pardon|petite correction|c etait pas ca|ce n etait pas ca|c etait|je me suis trompee?"
+            + "|(?:(?:tu peux|peux tu) )?(?:remplace|remplacer|corrige|corriger) "
+            + "(?:la derniere volee|le dernier score|mon dernier score) (?:par|en)) )+");
     private static final Pattern SPLIT_FRENCH_NUMBER = Pattern.compile(
             "(?<![\\p{L}0-9])(60|70|80|90) *[-–] *([1-9]|1[0-9])(?![0-9])");
 
@@ -28,6 +40,14 @@ final class NaturalVoice {
         String words = tidy(transcript);
         VoiceCommand known = VoiceCommand.parse(words);
         if (known != VoiceCommand.NONE) return known;
+        if (words.matches("(?:(?:tu peux|peux tu) )?(?:annule|annuler|retire|retirer|enleve|enlever) "
+                + "(?:la derniere volee|le dernier score|mon dernier score|ce score|ce dernier score)")) {
+            return VoiceCommand.UNDO;
+        }
+        if (words.matches("(?:(?:dis moi|tu peux me dire|peux tu me dire) )?(?:(?:combien"
+                + "(?: il (?:faut|reste)| je dois)?(?: faire)?|qu est ce que je dois faire) "
+                + "pour finir(?: la partie)?|comment (?:je peux )?finir|(?:quelle est )?la finition"
+                + "|(?:quel est )?le checkout|qu est ce qu il reste a faire)")) return VoiceCommand.FINISH;
         if (words.matches("on en est (?:ou|tout|t ou)|ou (?:en est on|on en est|est ce qu on en est)"
                 + "|(?:dis moi |tu peux me dire |peux tu me dire )?(?:combien (?:il )?reste(?: a .+)?"
                 + "|qui mene|quel est le classement)"
@@ -54,13 +74,30 @@ final class NaturalVoice {
         return VoiceCommand.NONE;
     }
 
+    static boolean correctsPrevious(String transcript) {
+        Matcher correction = CORRECTION.matcher(tidy(transcript));
+        return correction.find() && !correction.group().matches("(?:(?:attends|pardon) )+");
+    }
+
+    static boolean retryWithMoreContext(String transcript, boolean cricket) {
+        if (transcript.isEmpty()) return true;
+        if (command(transcript) != VoiceCommand.NONE) return false;
+        try {
+            score(transcript, cricket);
+            return false;
+        } catch (IllegalArgumentException unclear) {
+            String words = tidy(transcript);
+            return SCORE_PREFIX.matcher(words).find() || correctsPrevious(transcript)
+                    || words.matches(".*\\b(?:[0-9]+|double|triple|bull|bulle|score|volee|marque|finir)\\b.*");
+        }
+    }
+
     static ScoreInput score(String transcript, boolean cricket) {
-        String words = tidy(cricket ? transcript : joinFrenchNumbers(transcript))
-                .replaceFirst("^(?:(?:non|attends|en fait|plutot|rectification|pardon|petite correction) )+", "")
-                .replaceFirst("^(?:c etait pas ca|ce n etait pas ca|je me suis trompe|je me suis trompee) ", "")
-                .replaceFirst("^c etait ", "")
+        String text = transcript.replace("×", " x ");
+        String words = CORRECTION.matcher(tidy(cricket ? text : joinFrenchNumbers(text))).replaceFirst("")
                 .replaceFirst("^pour moi ", "")
-                .replaceFirst(SCORE_PREFIX, "")
+                .trim();
+        words = SCORE_PREFIX.matcher(words).replaceFirst("")
                 .replaceFirst("^(?:un )?total de ", "")
                 .replaceFirst(SCORE_SUFFIX, "")
                 .trim();
@@ -68,21 +105,25 @@ final class NaturalVoice {
             throw new IllegalArgumentException("Quel score veux-tu compter pour cette volée ?");
         }
         words = words
+                .replaceAll("\\b(simple|double|triple)s? vin\\b", "$1 vingt")
+                // In a qualified target, 21–23 are invalid. Whisper can join
+                // « vingt trois fois » into « 23 fois ».
+                .replaceAll("\\b(simple|double|triple)s? 2([123]) fois\\b", "$1 20 $2 fois")
                 .replaceAll("\\b(?:un|une|le|la) (?=(?:simple|double|triple|bull|bulle)\\b)", "")
                 .replaceAll("\\b(?:puis|puy|et)(?: en)? (?=(?:simple|double|triple|bull|bulle)\\b)", "")
                 .replaceAll("\\b(?:j ai |j en ai )?(?:ratee?|manquee?) (?:la derniere|la troisieme|"
                         + "une flechette|mon dernier lancer)\\b", "rate")
                 .replaceAll("\\b(?:j en ai |j ai )(?=(?:rate|manque)\\b)", "")
                 .trim();
-        Matcher targets = REPEATED_TARGET.matcher(words);
-        StringBuffer expanded = new StringBuffer();
-        while (targets.find()) targets.appendReplacement(expanded, repeatTarget(targets));
-        targets.appendTail(expanded);
-        return ScoreInput.parse(expanded.toString(), cricket);
+        words = expandRepetitions(words, TIMES_FIRST, 1, 2);
+        words = expandRepetitions(words, TIMES_LAST, 2, 1);
+        words = expandRepetitions(words, PLURAL_TARGET, 1, 2);
+        return ScoreInput.parse(words, cricket);
     }
 
     private static String tidy(String transcript) {
-        return ScoreInput.normalize(transcript).replaceFirst(FILLER, "").replaceFirst(COURTESY, "");
+        return ScoreInput.normalize(transcript).replaceAll("\\benfait\\b", "en fait")
+                .replaceFirst(FILLER, "").replaceFirst(COURTESY, "");
     }
 
     private static String joinFrenchNumbers(String transcript) {
@@ -99,15 +140,24 @@ final class NaturalVoice {
         return joined.toString();
     }
 
-    private static String repeatTarget(Matcher match) {
-        int count = switch (match.group(1)) {
-            case "deux", "2" -> 2;
-            case "trois", "3" -> 3;
-            default -> 1;
-        };
-        String target = " " + match.group(2);
-        StringBuilder darts = new StringBuilder(match.group(2));
-        for (int i = 1; i < count; i++) darts.append(target);
-        return darts.toString();
+    private static String expandRepetitions(String words, Pattern pattern, int countGroup, int targetGroup) {
+        Matcher matches = pattern.matcher(words);
+        StringBuffer expanded = new StringBuffer();
+        while (matches.find()) {
+            int count = switch (matches.group(countGroup)) {
+                case "un", "une", "1" -> 1;
+                case "deux", "2" -> 2;
+                case "trois", "3" -> 3;
+                default -> throw new IllegalArgumentException("Une volée contient jusqu’à trois fléchettes.");
+            };
+            String target = matches.group(targetGroup)
+                    .replaceFirst("^(simple|double|triple)s? ?", "$1 ")
+                    .replaceFirst("^(bull|bulle)s$", "$1");
+            StringBuilder darts = new StringBuilder(target);
+            for (int i = 1; i < count; i++) darts.append(" puis ").append(target);
+            matches.appendReplacement(expanded, Matcher.quoteReplacement(darts.toString()));
+        }
+        matches.appendTail(expanded);
+        return expanded.toString();
     }
 }

@@ -68,8 +68,8 @@ public final class ScoreChecks {
                 "lecture du tableau du Cricket");
         Match announced = new Match(Match.Mode.X501, false, Arrays.asList("A", "B"));
         Match.Turn scored = announced.apply(ScoreInput.parse("60", false));
-        expect(ScoreSpeech.recorded(announced, scored).contains("Il reste 441 points. À B de jouer."),
-                "annonce après validation");
+        expect(ScoreSpeech.recorded(announced, scored).contains("60 points pour A. B, 501 à faire."),
+                "annonce après validation et reste du joueur suivant");
         expect(NaturalVoice.score("Alors j’ai fait soixante-dix-huit sur cette volée.", false).total == 78,
                 "phrase de score complète");
         expect(NaturalVoice.score("J'ai fait 70-18 sur cette volée.", false).total == 78,
@@ -83,6 +83,16 @@ public final class ScoreChecks {
                 "sortie sur double dictée");
         expect(NaturalVoice.score("J’ai touché deux fois le vingt et une fois le dix-neuf.", true).hits.size() == 3,
                 "cibles répétées");
+        for (String phrase : List.of("J’ai fais 3x triple 20", "trois fois triple vingt", "triple 20 trois fois",
+                "3 × T20", "trois triples 20", "j’ai fait 3x triple20", "trois fois de triple vin", "triple 23 fois")) {
+            ScoreInput repeated = NaturalVoice.score(phrase, false);
+            expect(repeated.total == 180 && repeated.hits.size() == 3, "triples répétés " + phrase);
+        }
+        expect(NaturalVoice.score("deux fois double 16 et bull", true).hits.size() == 3,
+                "volée mixte répétée au Cricket");
+        reject(() -> NaturalVoice.score("4x triple 20", false));
+        reject(() -> NaturalVoice.score("triple 13 fois", false));
+        reject(() -> NaturalVoice.score("3x triple 20 puis double 16", false));
         expect(NaturalVoice.score("J’ai fait un triple vingt-puy en double-seize.", true).hits.size() == 2,
                 "enchaînement de cibles dans la transcription");
         expect(NaturalVoice.score("J’ai fait un triple vingt, un double seize puis j’ai raté la dernière.", true)
@@ -94,6 +104,18 @@ public final class ScoreChecks {
         expect(NaturalVoice.command("En fait une pause.") == VoiceCommand.STOP, "arrêt après transcription");
         expect(NaturalVoice.command("Non, ce n’est pas ça.") == VoiceCommand.CORRECT, "refus naturel");
         expect(NaturalVoice.command("Ne valide pas le score.") == VoiceCommand.NONE, "négation");
+        expect(NaturalVoice.command("Tu peux annuler le dernier score ?") == VoiceCommand.UNDO,
+                "annulation sans bouton");
+        expect(NaturalVoice.command("Combien il faut faire pour finir ?") == VoiceCommand.FINISH,
+                "demande de finition");
+        expect(NaturalVoice.correctsPrevious("En fait j’ai fait soixante")
+                && !NaturalVoice.correctsPrevious("J’ai fait soixante"), "distinction entre correction et nouveau tour");
+        ScoreInput replacement = NaturalVoice.score("Remplace la dernière volée par 50", false);
+        Match corrected = announced.beforeLastTurn();
+        corrected.apply(replacement);
+        expect(announced.scores[0] == 441 && corrected.scores[0] == 451 && corrected.currentPlayer() == 1,
+                "correction sans déplacer le prochain joueur");
+        checkCheckout();
         reject(() -> NaturalVoice.score("Il me reste soixante.", false));
         reject(() -> NaturalVoice.score("Non, pas soixante.", false));
         checkSegmentation();
@@ -107,7 +129,7 @@ public final class ScoreChecks {
     private static void checkSegmentation() {
         short[] frame = new short[SpeechSegmenter.FRAME_SAMPLES];
         SpeechSegmenter segments = new SpeechSegmenter();
-        for (int i = 0; i < 10; i++) {
+        for (int i = 0; i < 2_000; i++) {
             expect(segments.accept(frame, 0.1f) == SpeechSegmenter.State.WAITING, "bruit avant parole");
         }
         expect(segments.accept(frame, 0.85f) == SpeechSegmenter.State.WAITING, "bruit bref");
@@ -115,11 +137,35 @@ public final class ScoreChecks {
         segments.accept(frame, 0.8f);
         expect(segments.accept(frame, 0.8f) == SpeechSegmenter.State.SPEECH, "début de phrase");
         segments.accept(frame, 0.8f);
-        for (int i = 0; i < 13; i++) {
+        for (int i = 0; i < 9; i++) {
             expect(segments.accept(frame, 0.05f) == SpeechSegmenter.State.SPEECH, "pause courte");
         }
         expect(segments.accept(frame, 0.05f) == SpeechSegmenter.State.COMPLETE, "fin de phrase");
         expect(segments.utterance().length == 11 * frame.length, "pré-enregistrement et fin de phrase");
+        segments.reset();
+        expect(segments.accept(frame, 0.1f) == SpeechSegmenter.State.WAITING, "réarmement continu");
+    }
+
+    private static void checkCheckout() {
+        expect(Checkout.route(32, true).get(0).encoded().equals("D16"), "sortie sur double seize");
+        expect(Checkout.route(170, true).get(2).encoded().equals("DB"), "sortie maximale avec double");
+        expect(Checkout.route(159, true).isEmpty(), "score sans sortie double en trois lancers");
+        expect(Checkout.route(180, false).size() == 3, "sortie directe maximale");
+        expect(Checkout.route(12, false).get(0).encoded().equals("12"), "simple en sortie directe");
+        expect(Checkout.route(1, true).isEmpty(), "sortie double impossible sur 1");
+        for (int score = 1; score <= 180; score++) {
+            for (boolean doubleOut : new boolean[] {false, true}) {
+                List<ScoreInput.Hit> checkout = Checkout.route(score, doubleOut);
+                if (checkout.isEmpty()) continue;
+                expect(checkout.size() <= 3 && checkout.stream().mapToInt(ScoreInput.Hit::points).sum() == score,
+                        "somme exacte de la sortie " + score);
+                expect(!doubleOut || checkout.get(checkout.size() - 1).multiplier() == 2, "dernier double " + score);
+            }
+        }
+        Match forDouble = new Match(Match.Mode.X301, true, Arrays.asList("A", "B"));
+        play(forDouble, "180", "180", "89", "0");
+        expect(ScoreSpeech.finish(forDouble).contains("A, 32 à faire. Pour finir, double 16."),
+                "sortie double annoncée");
     }
 
     private static void expect(boolean result, String name) {

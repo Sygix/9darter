@@ -10,6 +10,6 @@ final class NativeWhisper {
     static native long open(String speechModel, String vadModel);
     static native void resetVoiceActivity(long model);
     static native float voiceProbability(long model, short[] frame);
-    static native byte[] transcribe(long model, short[] audio, int threads);
+    static native byte[] transcribe(long model, short[] audio, int threads, boolean quick);
     static native void close(long model);
 }
