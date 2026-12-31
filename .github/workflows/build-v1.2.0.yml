@@ -1,0 +1,35 @@
+name: Compiler Fléchettes Vocales 1.2.0
+on:
+  push:
+    branches: [release/v1.2.0]
+    paths: [.github/workflows/build-v1.2.0.yml]
+permissions:
+  contents: read
+jobs:
+  unsigned:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - name: Récupérer le code source vérifié
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 1107465b57c32c6c293f8a0945cf065c1d74f7b6
+          persist-credentials: false
+      - name: Compiler l’APK sans clé de signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="${JAVA_HOME_17_X64:?}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" \
+            "platforms;android-35" "build-tools;34.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+          ./scripts/verifier-scores.sh
+          ./gradlew --no-daemon :app:assembleRelease
+      - name: Déposer l’APK à signer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: flechettes-vocales-v1.2.0-unsigned
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
