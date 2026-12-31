@@ -1,0 +1,41 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'io.github.sygix.flechettes'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'io.github.sygix.flechettes'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    signingConfigs {
+        release {
+            def keystore = System.getenv('DARTS_KEYSTORE')
+            if (keystore) {
+                storeFile file(keystore)
+                storePassword System.getenv('DARTS_STORE_PASSWORD')
+                keyAlias 'flechettes'
+                keyPassword System.getenv('DARTS_STORE_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            if (System.getenv('DARTS_KEYSTORE')) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+}
