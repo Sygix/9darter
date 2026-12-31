@@ -1,0 +1,61 @@
+name: Publier Fléchettes Vocales 1.3.0
+on:
+  push:
+    branches: [release/v1.3.0]
+    paths: [.github/workflows/publish-v1.3.0.yml]
+concurrency: release-v1.3.0
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Récupérer la signature de publication
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Reconstituer, vérifier et publier l’APK signé
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_COMMIT: 4151d60c9146670a9b2e9ec59cc139316a01856e
+          BUILD_RUN: "53025902277"
+          UNSIGNED_SHA256: 3f7da8c3f535f0ad22b77da8257f0da27e4bbd3559961b5a5153c2e52f162de5
+          SIGNED_SHA256: 4f439d3f9cb91b39565e4be5565f673725fc3057fd25bfdfb1038874e79366d8
+          APK: flechettes-vocales-v1.3.0.apk
+          RELEASE_NOTES: |
+            - Le mode vocal attend la prochaine volée, même après un long silence, et garde l’écran allumé pendant la partie.
+            - Une phrase comme « trois fois triple 20 » est comptée automatiquement. « En fait, j’ai fait soixante » corrige la dernière volée.
+            - L’app annonce le reste et une sortie possible en 301 ou 501, y compris les sorties sur un double.
+            - La transcription privilégie un traitement court et réanalyse les phrases de jeu ambiguës avec davantage de contexte.
+
+            Dis « On fait une pause » ou touche **Pause vocale** pour suspendre le micro et rétablir la mise en veille. L’option **Confirmer chaque volée parlée** est disponible à la création d’une partie.
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="${JAVA_HOME_17_X64:?}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          mkdir -p "$RUNNER_TEMP/apk-signature"
+          python3 - ".github/release-signing/v1.3.0.json" "$RUNNER_TEMP/apk-signature" <<'PY'
+          from base64 import b64decode
+          from pathlib import Path
+          import json, sys
+          metadata = json.loads(Path(sys.argv[1]).read_text())
+          for name, value in metadata.items():
+              (Path(sys.argv[2]) / name).write_bytes(b64decode(value, validate=True))
+          PY
+          cd "$RUNNER_TEMP"
+          gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --name flechettes-vocales-v1.3.0-unsigned
+          printf "%s  %s\n" "$UNSIGNED_SHA256" app-release-unsigned.apk | sha256sum --check
+          python3 -m venv "$RUNNER_TEMP/sigtools"
+          "$RUNNER_TEMP/sigtools/bin/python" -m pip --disable-pip-version-check install apksigcopier==1.1.1 click==8.1.8
+          "$RUNNER_TEMP/sigtools/bin/apksigcopier" patch "$RUNNER_TEMP/apk-signature" app-release-unsigned.apk "$APK"
+          printf "%s  %s\n" "$SIGNED_SHA256" "$APK" | sha256sum --check
+          APK_SIGNER="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          if [[ ! -x "$APK_SIGNER" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "build-tools;34.0.0"
+          fi
+          "$APK_SIGNER" verify --print-certs "$APK" | grep -F 65792c8f4bc90b40802249ce327d147895adc34a5f130ff207ba26465beb5faf
+          gh release create v1.3.0 "$APK" --repo "$GITHUB_REPOSITORY" \
+            --target "$SOURCE_COMMIT" --title "Fléchettes Vocales 1.3.0" --notes "$RELEASE_NOTES"
