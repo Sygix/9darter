@@ -115,6 +115,8 @@ public final class ScoreChecks {
         corrected.apply(replacement);
         expect(announced.scores[0] == 441 && corrected.scores[0] == 451 && corrected.currentPlayer() == 1,
                 "correction sans déplacer le prochain joueur");
+        checkScan();
+        checkStats();
         checkCheckout();
         checkAssistant();
         checkSpokenLists();
@@ -155,6 +157,51 @@ public final class ScoreChecks {
         expect(segments.utterance().length == 20 * frame.length, "les deux fragments sont conservés");
         segments.reset();
         expect(segments.accept(frame, 0.1f) == SpeechSegmenter.State.WAITING, "réarmement continu");
+    }
+
+    private static void checkScan() {
+        expect(BoardScan.score(0, 0).encoded().equals("DB"), "centre");
+        expect(BoardScan.score(8, 0).encoded().equals("B"), "bull extérieur");
+        expect(BoardScan.score(0, -104).encoded().equals("T20"), "triple 20");
+        expect(BoardScan.score(165, 0).encoded().equals("D6"), "double 6");
+        expect(BoardScan.score(0, 80).encoded().equals("3"), "simple 3");
+        expect(BoardScan.score(-80, 0).encoded().equals("11"), "simple 11");
+        expect(BoardScan.score(0, -172).encoded().equals("M"), "hors cible");
+
+        float[][] board = new float[10][8];
+        double[] degrees = {45, 63, 117, 135, 225, 243, 297, 315};
+        for (int i = 0; i < 8; i++) {
+            board[i][i] = 1;
+            double x = Math.sin(Math.toRadians(degrees[i]));
+            double y = -Math.cos(Math.toRadians(degrees[i]));
+            board[8][i] = (float) (440 + 310 * x / (1 + 0.15 * y));
+            board[9][i] = (float) (490 + 280 * y / (1 + 0.15 * y));
+        }
+        board[8][0] = 10;
+        float[][] tips = {{0.95f, 0.8f, 0.9f, 0.3f}, {440, 441, 440, 800}, {490, 491, 303, 400}};
+        BoardScan result = BoardScan.detect(board, tips);
+        expect(result != null && result.tips.size() == 2, "détection unique des pointes");
+        expect(result.hit(result.tips.get(0)).encoded().equals("DB"), "centre avec perspective");
+        expect(result.hit(result.tips.get(1)).encoded().equals("T20"), "projection hors axe");
+        expect(BoardScan.detect(new float[10][8], tips) == null, "cible absente");
+    }
+
+    private static void checkStats() {
+        Match game = new Match(Match.Mode.X501, false, List.of("Alice", "Bob"));
+        play(game, "180", "60", "140", "42", "100", "90", "120");
+        PlayerStats stats = new PlayerStats(game, 0);
+        expect(stats.rounds.size() == 4 && stats.average() == 105 && stats.busts == 1, "bust dans la moyenne");
+        expect(stats.firstThree == 420 && stats.recent == 240 && stats.bestRound == 1, "évolution par joueur");
+        expect(stats.hundreds == 3 && stats.bigScores == 2 && stats.maximums == 1, "seuils des volées");
+        expect(new PlayerStats(game, 1).average() == 64, "autre joueur");
+        game.undo();
+        expect(new PlayerStats(game, 0).busts == 0, "annulation dans les statistiques");
+        Match cricket = new Match(Match.Mode.CRICKET, false, List.of("Alice", "Bob"));
+        play(cricket, "T20 D20 B");
+        PlayerStats marks = new PlayerStats(cricket, 0);
+        expect(marks.closed == 1 && marks.marks == 4 && marks.scored == 40, "marques et surplus distincts");
+        expect(ScoreInput.fromHits(List.of(new ScoreInput.Hit(12, 1))).encoded().equals("S12"),
+                "simple distinct du total après saisie");
     }
 
     private static void checkCheckout() {

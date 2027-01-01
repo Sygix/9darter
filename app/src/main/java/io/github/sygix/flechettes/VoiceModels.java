@@ -33,6 +33,11 @@ final class VoiceModels {
             "qwen2.5-0.5b-instruct-q4_k_m.gguf", 491_400_032,
             "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db");
 
+    private static final Model SCANNER = new Model(
+            "https://raw.githubusercontent.com/Instadarts/instadarts/a455d7f8c5c7df2b37f7d08fefac970ec9e74ea0/"
+                    + "src/client/public/models/s_960.tflite",
+            "instadarts-960.tflite", 2_385_908, "8bc56422c81db6ae7e929b9624648bda0e1ba4a5738de2cabfbe921cc80faca6");
+
     private final File directory;
 
     VoiceModels(Context context) {
@@ -76,9 +81,22 @@ final class VoiceModels {
         progress.accept(100);
     }
 
+    File scannerFile() {
+        return file(SCANNER);
+    }
+
+    boolean scannerAvailable() {
+        return scannerFile().length() == SCANNER.size();
+    }
+
+    void downloadScanner(IntConsumer progress, BooleanSupplier cancelled) throws IOException {
+        prepareDirectory();
+        fetch(SCANNER, 0, SCANNER.size(), progress, cancelled);
+    }
+
     private void prepareDirectory() throws IOException {
         if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
-            throw new IOException("Dossier vocal indisponible.");
+            throw new IOException("Dossier des modèles indisponible.");
         }
     }
 

@@ -1,23 +1,17 @@
 package io.github.sygix.flechettes;
 
 import android.Manifest;
-import android.app.Activity;
+import android.content.Intent;
 import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.content.res.ColorStateList;
-import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
-import android.os.Build;
 import android.os.Bundle;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.CheckBox;
@@ -34,18 +28,12 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Locale;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.List;
 
-public final class MainActivity extends Activity {
-    private static final int BACKGROUND = Color.rgb(16, 20, 15);
-    private static final int SURFACE = Color.rgb(25, 32, 24);
-    private static final int RAISED = Color.rgb(34, 43, 32);
-    private static final int LINE = Color.rgb(61, 75, 58);
-    private static final int TEXT = Color.rgb(243, 247, 239);
-    private static final int MUTED = Color.rgb(174, 190, 169);
-    private static final int ACCENT = Color.rgb(189, 246, 106);
-    private static final int INK = Color.rgb(21, 28, 15);
-    private static final int ALERT = Color.rgb(255, 189, 153);
+public final class MainActivity extends GameScreen {
     private static final int MICROPHONE_PERMISSION = 101;
     private static final String PREFERENCES = "darts";
     private static final String SAVED_MATCH = "match";
@@ -63,6 +51,10 @@ public final class MainActivity extends Activity {
     private Match match;
     private Match.Mode draftMode = Match.Mode.X501;
     private int draftCount = 2;
+    private static final int PAD = 102;
+    private static final int SCAN = 103;
+    private static final int EDIT_LAST = 104;
+    private boolean randomStart;
     private boolean draftDoubleOut;
     private boolean autoVoice;
     private boolean voiceMode;
@@ -85,11 +77,9 @@ public final class MainActivity extends Activity {
     private boolean pendingReplacement;
     private boolean pendingFromAssistant;
     private String notice;
-    private LinearLayout content;
     private LinearLayout entryPanel;
     private TextView voiceIndicator;
     private TextView intentControl;
-    private ScrollView scroll;
 
     @Override
     public void onCreate(Bundle state) {
@@ -110,6 +100,7 @@ public final class MainActivity extends Activity {
             setup = state.getBoolean("setup") || match == null;
             draftMode = Match.Mode.valueOf(state.getString("draftMode", Match.Mode.X501.name()));
             draftCount = state.getInt("draftCount", 2);
+            randomStart = state.getBoolean("randomStart");
             draftDoubleOut = state.getBoolean("draftDoubleOut");
             voiceMode = state.getBoolean("voiceMode", voiceMode);
             correctingLast = state.getBoolean("correctingLast");
@@ -166,6 +157,7 @@ public final class MainActivity extends Activity {
         state.putBoolean("setup", setup);
         state.putString("draftMode", draftMode.name());
         state.putInt("draftCount", draftCount);
+        state.putBoolean("randomStart", randomStart);
         state.putBoolean("draftDoubleOut", draftDoubleOut);
         state.putStringArray("draftNames", draftNames.clone());
         state.putBoolean("voiceMode", voiceMode);
@@ -217,39 +209,10 @@ public final class MainActivity extends Activity {
 
     private void render() {
         nameFields.clear();
-        LinearLayout shell = column();
-        shell.setBackgroundColor(BACKGROUND);
-        shell.setOnApplyWindowInsetsListener((view, insets) -> {
-            if (Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets bars = insets.getInsets(
-                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                int keyboard = insets.getInsets(WindowInsets.Type.ime()).bottom;
-                view.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, keyboard));
-            } else {
-                view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
-                        insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
-            }
-            return insets;
-        });
-        scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setClipToPadding(false);
-        scroll.setVerticalScrollBarEnabled(false);
-        shell.addView(scroll, new LinearLayout.LayoutParams(-1, -1));
-        LinearLayout page = column();
-        page.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        page.setFocusableInTouchMode(true);
-        scroll.addView(page, new ScrollView.LayoutParams(-1, -2));
-        content = column();
-        int maxWidth = Math.min(getResources().getDisplayMetrics().widthPixels, dp(650));
-        page.addView(content, new LinearLayout.LayoutParams(maxWidth, -2));
-        content.setPadding(dp(20), dp(12), dp(20), dp(26));
+        createPage();
         updateScreenAwake();
         if (setup) renderSetup();
         else renderMatch();
-        setContentView(shell);
-        shell.requestApplyInsets();
-        page.requestFocus();
     }
 
     private void renderSetup() {
@@ -309,6 +272,11 @@ public final class MainActivity extends Activity {
             section(content, doubleOut, 11);
         }
 
+        if (draftCount > 1) {
+            CheckBox draw = check("Tirer au sort le premier joueur", randomStart);
+            draw.setOnCheckedChangeListener((view, checked) -> randomStart = checked);
+            section(content, draw, 0);
+        }
         CheckBox voice = check("Activer le mode vocal au début de la partie", autoVoice);
         voice.setOnCheckedChangeListener((view, checked) -> {
             autoVoice = checked;
@@ -350,14 +318,17 @@ public final class MainActivity extends Activity {
             String name = draftNames[i].trim();
             players.add(name.isEmpty() ? "Joueur " + (i + 1) : name);
         }
+        boolean draw = randomStart && players.size() > 1;
+        if (draw) Collections.rotate(players, -ThreadLocalRandom.current().nextInt(players.size()));
         match = new Match(draftMode, draftDoubleOut, players);
         saveMatch();
         setup = false;
         clearPending();
-        notice = null;
+        notice = draw ? "Tirage au sort · " + players.get(0) + " commence." : null;
         setVoiceMode(autoVoice);
         render();
-        maybeListen();
+        if (draw && autoVoice) announce(players.get(0) + " commence.");
+        else maybeListen();
     }
 
     private void renderMatch() {
@@ -366,6 +337,7 @@ public final class MainActivity extends Activity {
         titleBlock.addView(text("FLÉCHETTES VOCALES", 12, ACCENT, true));
         titleBlock.addView(text(match.mode.label, 32, TEXT, true));
         toolbar.addView(titleBlock, new LinearLayout.LayoutParams(0, -2, 1));
+        toolbar.addView(button("Stats", false, this::showStats));
         toolbar.addView(button("Nouvelle", false, this::newMatch));
         section(content, toolbar, 0);
         renderScores();
@@ -455,6 +427,7 @@ public final class MainActivity extends Activity {
         weighted(actions, mic, 8);
         weighted(actions, button("Saisir", false, this::showManual), 8);
         section(entryPanel, actions, 12);
+        section(entryPanel, button("Scanner la cible", false, this::scan), 8);
     }
 
     private TextView voiceButton(String label, boolean primary) {
@@ -596,6 +569,100 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void showStats() {
+        stopVoiceInteraction();
+        renderEntry();
+        ScrollView viewport = new ScrollView(this);
+        LinearLayout body = column();
+        body.setPadding(dp(15), dp(12), dp(15), dp(12));
+        viewport.addView(body);
+        int player = match.winner() >= 0 ? match.winner() : match.currentPlayer();
+        renderStats(body, player);
+        new AlertDialog.Builder(this).setTitle("Stats de la partie · " + match.mode.label)
+                .setView(viewport).setPositiveButton("Fermer", null)
+                .setOnDismissListener(dialog -> maybeListen()).show();
+    }
+
+    private void renderStats(LinearLayout body, int selected) {
+        body.removeAllViews();
+        if (match.names.size() > 1) {
+            for (int first = 0; first < match.names.size(); first += 2) {
+                LinearLayout players = row();
+                for (int i = first; i < Math.min(first + 2, match.names.size()); i++) {
+                    int index = i;
+                    TextView name = button(match.names.get(i), i == selected, () -> renderStats(body, index));
+                    name.setMaxLines(2);
+                    name.setEllipsize(TextUtils.TruncateAt.END);
+                    weighted(players, name, 6);
+                }
+                section(body, players, 5);
+            }
+        }
+        PlayerStats stats = new PlayerStats(match, selected);
+        int count = stats.rounds.size();
+        if (count == 0) {
+            section(body, text("Aucune volée jouée par " + match.names.get(selected) + ".", 16, MUTED, false), 18);
+            return;
+        }
+
+        LinearLayout card = panel();
+        card.addView(text(match.names.get(selected), 16, TEXT, true));
+        section(card, text(decimal(stats.average()) + " pts / volée", 23, ACCENT, true), 4);
+        section(card, text(count + (count > 1 ? " volées" : " volée") + " · " + stats.scored
+                + " points marqués", 14, MUTED, false), 3);
+        section(body, card, 12);
+        stat(body, "Meilleure volée", stats.best + " pts · T" + stats.bestRound);
+        int window = Math.min(count, 3);
+        stat(body, "Moy. des 3 premières", decimal((double) stats.firstThree / window));
+        stat(body, "Moy. des 3 dernières", decimal((double) stats.recent / window));
+        if (match.cricket()) {
+            stat(body, "Cibles fermées", stats.closed + " / 7");
+            stat(body, "Marques de fermeture", Integer.toString(stats.marks));
+            stat(body, "Marques par volée", decimal((double) stats.marks / count));
+            stat(body, "Record de marques", Integer.toString(stats.bestMarks));
+        } else {
+            stat(body, "Volées à 100+ / 140+ / 180", stats.hundreds + " / " + stats.bigScores + " / " + stats.maximums);
+            stat(body, "Busts", stats.busts + " · " + decimal(100.0 * stats.busts / count) + " %");
+            if (selected == match.winner()) {
+                stat(body, "Sortie", stats.rounds.get(count - 1).turn().input().label());
+            }
+        }
+
+        section(body, text("Tour par tour", 18, TEXT, true), 16);
+        section(body, text("Moyenne cumulée des points par volée", 13, MUTED, false), 4);
+        LinearLayout table = table(body);
+        LinearLayout header = tableRow(table);
+        tableCell(header, "Tour", dp(54), true, MUTED);
+        tableCell(header, "Pts", dp(65), true, MUTED);
+        tableCell(header, "Moy.", dp(75), true, MUTED);
+        tableCell(header, match.cricket() ? "Marques" : "Reste", dp(80), true, MUTED);
+        tableCell(header, "Cumul", dp(72), true, MUTED);
+        tableCell(header, "Volée", dp(140), true, MUTED);
+        for (int i = count - 1; i >= 0; i--) {
+            PlayerStats.Round round = stats.rounds.get(i);
+            Match.Turn turn = round.turn();
+            LinearLayout line = tableRow(table);
+            tableCell(line, Integer.toString(turn.round()), dp(54), true, TEXT);
+            tableCell(line, turn.bust() ? "Bust" : Integer.toString(turn.scored()), dp(65), true,
+                    turn.bust() ? ALERT : turn.scored() == stats.best ? ACCENT : TEXT);
+            tableCell(line, decimal(round.average()), dp(75), false, TEXT);
+            tableCell(line, Integer.toString(match.cricket() ? turn.marksAdded() : turn.scoreAfter()), dp(80), false, TEXT);
+            tableCell(line, Integer.toString(round.cumulative()), dp(72), false, TEXT);
+            tableCell(line, turn.input().label(), dp(140), false, MUTED);
+        }
+    }
+
+    private void stat(LinearLayout parent, String label, String value) {
+        LinearLayout line = row();
+        line.addView(text(label, 14, MUTED, false), new LinearLayout.LayoutParams(0, -2, 1));
+        line.addView(text(value, 15, TEXT, true));
+        section(parent, line, 9);
+    }
+
+    private static String decimal(double number) {
+        return String.format(Locale.FRANCE, "%.1f", number);
+    }
+
     private void renderHistory() {
         LinearLayout heading = row();
         heading.addView(text("Historique des tours", 20, TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
@@ -641,11 +708,14 @@ public final class MainActivity extends Activity {
         String description = turn.bust() ? "Bust. " + turn.scoreAfter() + " restants."
                 : match.cricket() ? turn.scored() + " point(s), " + turn.marksAdded() + " marque(s)."
                 : turn.scored() + " point(s), " + turn.scoreAfter() + " restants.";
-        new AlertDialog.Builder(this)
+        AlertDialog.Builder details = new AlertDialog.Builder(this)
                 .setTitle(match.names.get(turn.player()) + " · tour " + turn.round())
                 .setMessage(turn.input().label() + "\n\n" + description)
-                .setPositiveButton("Fermer", null)
-                .show();
+                .setPositiveButton("Fermer", null);
+        if (turn == match.lastTurn() && activeRound() && pending == null) {
+            details.setNeutralButton("Corriger", (dialog, which) -> openPad(true));
+        }
+        details.show();
     }
 
     private void newMatch() {
@@ -1050,51 +1120,45 @@ public final class MainActivity extends Activity {
         maybeListen();
     }
 
-    private ScoreInput checkedInput(String input) {
-        ScoreInput parsed = ScoreInput.parse(input, match.cricket());
-        pendingMatch().validate(parsed);
-        return parsed;
+    private void scan() {
+        if (!activeRound()) return;
+        stopVoiceInteraction();
+        startActivityForResult(new Intent(this, ScanActivity.class)
+                .putExtra("cricket", match.cricket()), SCAN);
     }
 
     private void showManual() {
-        if (match.winner() >= 0) return;
+        openPad(false);
+    }
+
+    private void openPad(boolean last) {
+        if (!activeRound()) return;
         stopVoiceInteraction();
-        LinearLayout body = column();
-        body.setPadding(dp(22), dp(10), dp(22), 0);
-        EditText manual = field(match.cricket() ? "T20 D16 B" : "60 ou T20 D16", InputType.TYPE_CLASS_TEXT);
-        if (pending != null) {
-            manual.setText(pending.encoded());
-            manual.selectAll();
+        Match target = last ? match.beforeLastTurn() : pendingMatch();
+        ScoreInput initial = last ? match.lastTurn().input() : pending;
+        Intent intent = new Intent(this, PadActivity.class)
+                .putExtra("player", target.names.get(target.currentPlayer()))
+                .putExtra("cricket", target.cricket());
+        if (target.doubleOut) intent.putExtra("doubleFinish", target.scores[target.currentPlayer()]);
+        if (initial != null) intent.putExtra("score", initial.encoded());
+        startActivityForResult(intent, last ? EDIT_LAST : PAD);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (!activeRound()) return;
+        if (request == SCAN && result == RESULT_FIRST_USER) {
+            showManual();
+            return;
         }
-        body.addView(manual, new LinearLayout.LayoutParams(-1, -2));
-        section(body, text("S = simple, D = double, T = triple, B = bull, DB = double bull, 0 = raté.",
-                14, MUTED, false), 10);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("Saisir une volée")
-                .setView(body)
-                .setNegativeButton("Retour", null)
-                .setPositiveButton("Vérifier", null)
-                .create();
-        dialog.setOnShowListener(ignored -> {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
-                try {
-                    pending = checkedInput(manual.getText().toString());
-                    pendingText = null;
-                    pendingFromAssistant = false;
-                    notice = null;
-                    dialog.dismiss();
-                    announce(ScoreSpeech.proposed(pendingMatch(), pending));
-                } catch (IllegalArgumentException invalid) {
-                    manual.setError(invalid.getMessage());
-                }
-            });
-            manual.requestFocus();
-            if (dialog.getWindow() != null) {
-                dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
-            }
-        });
-        dialog.setOnDismissListener(ignored -> maybeListen());
-        dialog.show();
+        if (result != RESULT_OK || data == null || !data.hasExtra("score")) return;
+        if (request != SCAN && request != PAD && request != EDIT_LAST) return;
+        try {
+            ScoreInput score = ScoreInput.parse(data.getStringExtra("score"), match.cricket());
+            showProposal(score, null, request == EDIT_LAST || pendingReplacement, false);
+        } catch (IllegalArgumentException invalid) {
+            showNotice(invalid.getMessage());
+        }
     }
 
     private void commitPending() {
@@ -1194,76 +1258,4 @@ public final class MainActivity extends Activity {
         return check;
     }
 
-    private TextView button(String label, boolean primary, Runnable click) {
-        TextView view = text(label, 15, primary ? INK : TEXT, true);
-        view.setGravity(Gravity.CENTER);
-        view.setMinHeight(dp(48));
-        view.setPadding(dp(13), dp(8), dp(13), dp(8));
-        view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF),
-                shape(primary ? ACCENT : RAISED, 12, primary ? ACCENT : LINE), null));
-        view.setFocusable(true);
-        view.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-            @Override
-            public void onInitializeAccessibilityNodeInfo(View host,
-                    android.view.accessibility.AccessibilityNodeInfo info) {
-                super.onInitializeAccessibilityNodeInfo(host, info);
-                info.setClassName("android.widget.Button");
-            }
-        });
-        view.setOnClickListener(button -> click.run());
-        return view;
-    }
-
-    private TextView text(String value, int size, int color, boolean bold) {
-        TextView label = new TextView(this);
-        label.setText(value);
-        label.setTextSize(size);
-        label.setTextColor(color);
-        label.setTypeface(Typeface.create("sans-serif", bold ? Typeface.BOLD : Typeface.NORMAL));
-        return label;
-    }
-
-    private GradientDrawable shape(int color, int radius, int stroke) {
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(color);
-        shape.setCornerRadius(dp(radius));
-        shape.setStroke(dp(1), stroke);
-        return shape;
-    }
-
-    private LinearLayout row() {
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.HORIZONTAL);
-        layout.setGravity(Gravity.CENTER_VERTICAL);
-        return layout;
-    }
-
-    private LinearLayout column() {
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        return layout;
-    }
-
-    private LinearLayout panel() {
-        LinearLayout panel = column();
-        panel.setBackground(shape(SURFACE, 15, LINE));
-        panel.setPadding(dp(14), dp(12), dp(14), dp(12));
-        return panel;
-    }
-
-    private void section(LinearLayout parent, View child, int margin) {
-        LinearLayout.LayoutParams bounds = new LinearLayout.LayoutParams(-1, -2);
-        bounds.topMargin = dp(margin);
-        parent.addView(child, bounds);
-    }
-
-    private void weighted(LinearLayout row, View child, int gap) {
-        LinearLayout.LayoutParams bounds = new LinearLayout.LayoutParams(0, -2, 1);
-        if (row.getChildCount() > 0) bounds.setMarginStart(dp(gap));
-        row.addView(child, bounds);
-    }
-
-    private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
-    }
 }

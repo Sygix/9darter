@@ -138,6 +138,13 @@ final class ScoreInput {
             else hits.add(new Hit(number, multiplier));
             index = end;
         }
+        return fromHits(hits);
+    }
+
+    static ScoreInput fromHits(List<Hit> hits) {
+        if (hits.isEmpty() || hits.size() > 3) {
+            throw new IllegalArgumentException("Indique une à trois fléchettes.");
+        }
         return new ScoreInput(hits.stream().mapToInt(Hit::points).sum(), hits);
     }
 

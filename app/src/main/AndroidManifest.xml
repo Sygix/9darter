@@ -15,6 +15,13 @@
         android:label="Fléchettes Vocales"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
+        <provider
+            android:name=".PhotoProvider"
+            android:authorities="${applicationId}.shots"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <activity android:name=".ScanActivity" android:exported="false" />
+        <activity android:name=".PadActivity" android:exported="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
