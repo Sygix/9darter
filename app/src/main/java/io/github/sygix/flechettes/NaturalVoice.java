@@ -104,11 +104,7 @@ final class NaturalVoice {
         if (words.matches(".*(?:^| )(?:pas|jamais|moins|reste|restent)(?: |$).*")) {
             throw new IllegalArgumentException("Quel score veux-tu compter pour cette volée ?");
         }
-        words = words
-                .replaceAll("\\b(simple|double|triple)s? vin\\b", "$1 vingt")
-                // In a qualified target, 21–23 are invalid. Whisper can join
-                // « vingt trois fois » into « 23 fois ».
-                .replaceAll("\\b(simple|double|triple)s? 2([123]) fois\\b", "$1 20 $2 fois")
+        words = normalizeTargetWords(words)
                 .replaceAll("\\b(?:un|une|le|la) (?=(?:simple|double|triple|bull|bulle)\\b)", "")
                 .replaceAll("\\b(?:puis|puy|et)(?: en)? (?=(?:simple|double|triple|bull|bulle)\\b)", "")
                 .replaceAll("\\b(?:j ai |j en ai )?(?:ratee?|manquee?) (?:la derniere|la troisieme|"
@@ -126,7 +122,14 @@ final class NaturalVoice {
                 .replaceFirst(FILLER, "").replaceFirst(COURTESY, "");
     }
 
-    private static String joinFrenchNumbers(String transcript) {
+    static String normalizeTargetWords(String words) {
+        return words.replaceAll("\\b(simple|double|triple)s? vin\\b", "$1 vingt")
+                // In a qualified target, 21–23 are invalid. Whisper can join
+                // « vingt trois fois » into « 23 fois ».
+                .replaceAll("\\b(simple|double|triple)s? 2([123]) fois\\b", "$1 20 $2 fois");
+    }
+
+    static String joinFrenchNumbers(String transcript) {
         Matcher pieces = SPLIT_FRENCH_NUMBER.matcher(transcript);
         StringBuffer joined = new StringBuffer();
         while (pieces.find()) {

@@ -116,6 +116,7 @@ public final class ScoreChecks {
         expect(announced.scores[0] == 441 && corrected.scores[0] == 451 && corrected.currentPlayer() == 1,
                 "correction sans déplacer le prochain joueur");
         checkCheckout();
+        checkAssistant();
         reject(() -> NaturalVoice.score("Il me reste soixante.", false));
         reject(() -> NaturalVoice.score("Non, pas soixante.", false));
         checkSegmentation();
@@ -166,6 +167,32 @@ public final class ScoreChecks {
         play(forDouble, "180", "180", "89", "0");
         expect(ScoreSpeech.finish(forDouble).contains("A, 32 à faire. Pour finir, double 16."),
                 "sortie double annoncée");
+    }
+
+    private static void checkAssistant() {
+        VoiceInterpretation.Request score = VoiceInterpretation.prepare(
+                "Sur cette volée, ça me donne quatre-vingt-dix points.", false);
+        expect(score != null && score.grammar().contains("total ::= \"90\""),
+                "l’IA ne peut choisir que le total entendu");
+        expect(VoiceInterpretation.prepare("On a pris trois boissons.", false) == null,
+                "les phrases hors jeu ne sollicitent pas le modèle");
+        VoiceInterpretation.Request cricket = VoiceInterpretation.prepare(
+                "Les flèches ont donné un simple dix-neuf et une bulle.", true);
+        expect(cricket != null && cricket.grammar().contains("darts ::= \"S19 B\""),
+                "les cibles sont conservées dans l’ordre");
+        VoiceInterpretation.Request repeated = VoiceInterpretation.prepare(
+                "Les deux premières dans le triple vin, la dernière dans le double 16.", false);
+        expect(repeated != null && repeated.grammar().contains("\"T20 T20 D16\""),
+                "les corrections de transcription restent disponibles pour l’IA");
+        expect(VoiceInterpretation.decode("DARTS T20 T20 T20", false).score().total == 180,
+                "une proposition conserve le détail des fléchettes");
+        expect(VoiceInterpretation.decode("FIX 41", false).action() == VoiceInterpretation.Action.REPLACE,
+                "la correction reste distincte d’une nouvelle volée");
+        expect(VoiceInterpretation.decode("SCORE 179", false) == null, "total impossible rejeté");
+        expect(VoiceInterpretation.decode("SCORE 60", true) == null, "les cibles sont requises au Cricket");
+        expect(VoiceInterpretation.decode("DARTS T21", false) == null, "cible impossible rejetée");
+        expect(VoiceInterpretation.decode("DARTS T20 T20 T20 D16", false) == null, "limite de trois fléchettes");
+        expect(VoiceInterpretation.decode("UNDO", false) == null, "les actions hors contrat sont rejetées");
     }
 
     private static void expect(boolean result, String name) {

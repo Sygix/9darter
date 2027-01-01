@@ -27,6 +27,11 @@ final class VoiceModels {
             "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/"
                     + "ggml-silero-v6.2.0.bin",
             "ggml-silero-v6.2.0.bin", 885_098, "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987");
+    private static final Model INTENT = new Model(
+            "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/"
+                    + "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+            "qwen2.5-0.5b-instruct-q4_k_m.gguf", 491_400_032,
+            "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db");
 
     private final File directory;
 
@@ -46,20 +51,43 @@ final class VoiceModels {
         return file(VAD).getAbsolutePath();
     }
 
+    boolean intentAvailable() {
+        return file(INTENT).length() == INTENT.size();
+    }
+
+    String intentPath() {
+        return file(INTENT).getAbsolutePath();
+    }
+
     void download(IntConsumer progress, BooleanSupplier cancelled) throws IOException {
+        prepareDirectory();
+        long total = SPEECH.size() + VAD.size();
+        fetch(SPEECH, 0, total, progress, cancelled);
+        fetch(VAD, SPEECH.size(), total, progress, cancelled);
+        progress.accept(100);
+    }
+
+    void downloadIntent(IntConsumer progress, BooleanSupplier cancelled) throws IOException {
+        prepareDirectory();
+        if (!intentAvailable() && directory.getUsableSpace() < INTENT.size()) {
+            throw new IOException("Espace insuffisant pour le modèle IA.");
+        }
+        fetch(INTENT, 0, INTENT.size(), progress, cancelled);
+        progress.accept(100);
+    }
+
+    private void prepareDirectory() throws IOException {
         if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
             throw new IOException("Dossier vocal indisponible.");
         }
-        fetch(SPEECH, 0, progress, cancelled);
-        fetch(VAD, SPEECH.size(), progress, cancelled);
-        progress.accept(100);
     }
 
     private File file(Model model) {
         return new File(directory, model.name());
     }
 
-    private void fetch(Model model, long previousBytes, IntConsumer progress, BooleanSupplier cancelled)
+    private void fetch(Model model, long previousBytes, long totalBytes,
+                       IntConsumer progress, BooleanSupplier cancelled)
             throws IOException {
         if (file(model).length() == model.size()) return;
         File partial = File.createTempFile("model-", ".part", directory);
@@ -83,13 +111,14 @@ final class VoiceModels {
                     copied += count;
                     if (copied > model.size()) throw new IOException("Taille du modèle inattendue.");
                     output.write(buffer, 0, count);
-                    int percent = (int) (100 * (previousBytes + copied) / (SPEECH.size() + VAD.size()));
+                    int percent = (int) (100 * (previousBytes + copied) / totalBytes);
                     if (percent != lastProgress) {
                         progress.accept(percent);
                         lastProgress = percent;
                     }
                 }
             }
+            if (cancelled.getAsBoolean()) throw new IOException("Téléchargement interrompu.");
             if (copied != model.size() || !model.sha256().equals(hex(digest.digest()))) {
                 throw new IOException("Le modèle téléchargé est incomplet ou invalide.");
             }

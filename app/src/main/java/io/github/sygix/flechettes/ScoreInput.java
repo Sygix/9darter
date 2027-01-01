@@ -170,7 +170,7 @@ final class ScoreInput {
                 .trim();
     }
 
-    private static Integer integer(String text) {
+    static Integer integer(String text) {
         if (text.matches("[0-9]{1,3}")) return Integer.valueOf(text);
         return NUMBERS.get(text);
     }

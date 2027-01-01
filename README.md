@@ -12,6 +12,12 @@ Dis « On en est où ? » pour faire lire le tableau ou « Combien pour finir ? 
 
 Le mode vocal attend la prochaine volée, même après un silence prolongé. Il garde l’écran allumé pendant la partie lorsque l’app est au premier plan. Dire « On fait une pause » ou toucher **Pause vocale** suspend l’écoute et rétablit la mise en veille normale. **Saisir** permet de passer au clavier. L’option **Confirmer chaque volée parlée** demande une validation à voix haute avant chaque enregistrement.
 
+### Compréhension IA facultative
+
+Sur Android 64 bits, **IA locale** permet d’activer Qwen2.5 0.5B après un téléchargement d’environ 491 Mo. L’option est désactivée par défaut. Les phrases reconnues par le mode rapide sont traitées immédiatement. Quand une phrase de jeu est difficile à interpréter, le modèle local peut proposer la volée ou la correction à partir des nombres et des cibles entendus. Dis « Oui, c’est bien ça » pour enregistrer cette proposition.
+
+Le modèle utilise la transcription de Whisper sur le téléphone. Le bouton **IA locale activée** permet de le désactiver à tout moment. [Modèle Qwen](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF) · [llama.cpp](https://github.com/ggml-org/llama.cpp)
+
 Toucher une cellule de l’historique permet de revoir le détail d’une volée. **Annuler** corrige la dernière.
 
 | Mode | Exemple de dictée | Exemple au clavier |
@@ -29,7 +35,7 @@ La partie et son historique sont sauvegardés sur l’appareil. Commencer une no
 
 ## Compiler
 
-Android 8.0 ou plus récent pour installer l’APK sur ARM 64 bits, ARMv7 ou x86-64. Pour compiler, utiliser un JDK 17 ou 21, le SDK Android 35, les outils de build 34.0.0, le NDK 28.2.13676358 et CMake 3.22.1. Configurer le SDK via Android Studio ou `ANDROID_HOME`. CMake télécharge la version épinglée de whisper.cpp à la première compilation.
+Android 8.0 ou plus récent pour installer l’APK sur ARM 64 bits, ARMv7 ou x86-64. Pour compiler, utiliser un JDK 17 ou 21, le SDK Android 35, les outils de build 34.0.0, le NDK 28.2.13676358 et CMake 3.22.1. Configurer le SDK via Android Studio ou `ANDROID_HOME`. CMake télécharge les versions épinglées de whisper.cpp et llama.cpp à la première compilation.
 
 ```sh
 ./gradlew :app:assembleDebug

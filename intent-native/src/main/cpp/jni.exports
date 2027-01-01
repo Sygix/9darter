@@ -1,0 +1,4 @@
+{
+    global: Java_io_github_sygix_flechettes_NativeIntent_*;
+    local: *;
+};

@@ -52,12 +52,14 @@ public final class MainActivity extends Activity {
     private static final String AUTO_VOICE = "autoVoice";
     private static final String VOICE_MODE = "voiceMode";
     private static final String CONFIRM_VOICE = "confirmVoice";
+    private static final String INTENT_ASSIST = "intentAssist";
 
     private final String[] draftNames = new String[4];
     private final List<EditText> nameFields = new ArrayList<>();
     private SharedPreferences preferences;
     private VoiceOutput speaker;
     private LocalVoice listener;
+    private IntentAssistant assistant;
     private Match match;
     private Match.Mode draftMode = Match.Mode.X501;
     private int draftCount = 2;
@@ -70,16 +72,23 @@ public final class MainActivity extends Activity {
     private LocalVoice.Phase voicePhase;
     private boolean downloadingVoice;
     private int downloadProgress;
+    private boolean intentEnabled;
+    private boolean downloadingIntent;
+    private boolean interpreting;
+    private int intentProgress;
     private boolean clarifyRetried;
     private boolean correctingLast;
     private boolean announcing;
     private boolean resumed;
     private ScoreInput pending;
     private String pendingText;
+    private boolean pendingReplacement;
+    private boolean pendingFromAssistant;
     private String notice;
     private LinearLayout content;
     private LinearLayout entryPanel;
     private TextView voiceIndicator;
+    private TextView intentControl;
     private ScrollView scroll;
 
     @Override
@@ -89,6 +98,8 @@ public final class MainActivity extends Activity {
         preferences = getSharedPreferences(PREFERENCES, MODE_PRIVATE);
         speaker = new VoiceOutput(this);
         listener = new LocalVoice(this);
+        assistant = new IntentAssistant(this);
+        intentEnabled = assistant.available() && preferences.getBoolean(INTENT_ASSIST, false);
         Arrays.fill(draftNames, "");
         autoVoice = preferences.getBoolean(AUTO_VOICE, true);
         confirmVoice = preferences.getBoolean(CONFIRM_VOICE, false);
@@ -108,6 +119,9 @@ public final class MainActivity extends Activity {
             notice = state.getString("notice");
             String encoded = state.getString("pending");
             if (encoded != null && match != null) pending = ScoreInput.parse(encoded, match.cricket());
+            pendingReplacement = pending != null && match.lastTurn() != null
+                    && state.getBoolean("pendingReplacement");
+            pendingFromAssistant = pending != null && state.getBoolean("pendingFromAssistant");
         }
         render();
         if (state != null) scroll.post(() -> scroll.scrollTo(0, state.getInt("scroll")));
@@ -126,12 +140,14 @@ public final class MainActivity extends Activity {
     protected void onPause() {
         resumed = false;
         stopVoiceInteraction();
+        assistant.releaseModel();
         updateScreenAwake();
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        assistant.close();
         listener.close();
         speaker.close();
         super.onDestroy();
@@ -156,6 +172,8 @@ public final class MainActivity extends Activity {
         state.putBoolean("correctingLast", correctingLast);
         state.putString("pending", pending == null ? null : pending.encoded());
         state.putString("pendingText", pendingText);
+        state.putBoolean("pendingReplacement", pendingReplacement);
+        state.putBoolean("pendingFromAssistant", pendingFromAssistant);
         state.putString("notice", notice);
         state.putInt("scroll", scroll.getScrollY());
         super.onSaveInstanceState(state);
@@ -303,6 +321,7 @@ public final class MainActivity extends Activity {
             preferences.edit().putBoolean(CONFIRM_VOICE, checked).apply();
         });
         section(content, confirm, 0);
+        section(content, intentButton(), 8);
         TextView start = button("Commencer la partie", true, this::startMatch);
         section(content, start, 13);
     }
@@ -334,8 +353,7 @@ public final class MainActivity extends Activity {
         match = new Match(draftMode, draftDoubleOut, players);
         saveMatch();
         setup = false;
-        pending = null;
-        pendingText = null;
+        clearPending();
         notice = null;
         setVoiceMode(autoVoice);
         render();
@@ -351,8 +369,10 @@ public final class MainActivity extends Activity {
         toolbar.addView(button("Nouvelle", false, this::newMatch));
         section(content, toolbar, 0);
         renderScores();
-        section(content, button("Écouter les scores", false,
-                () -> announce(ScoreSpeech.board(match))), 8);
+        LinearLayout scoreTools = row();
+        weighted(scoreTools, button("Écouter les scores", false, () -> announce(ScoreSpeech.board(match))), 8);
+        weighted(scoreTools, intentButton(), 8);
+        section(content, scoreTools, 8);
 
         entryPanel = panel();
         section(content, entryPanel, 14);
@@ -408,6 +428,10 @@ public final class MainActivity extends Activity {
         renderVoiceStatus();
         if (pending != null) {
             section(entryPanel, text("À confirmer  ·  " + pending.label(), 18, TEXT, true), 8);
+            if (pendingFromAssistant || pendingReplacement) {
+                String label = pendingReplacement ? "Correction de la dernière volée" : "Proposition de l’IA";
+                section(entryPanel, text(label, 13, ACCENT, true), 3);
+            }
             if (pendingText != null) {
                 section(entryPanel, text("Entendu « " + pendingText + " »", 14, MUTED, false), 3);
             }
@@ -452,6 +476,8 @@ public final class MainActivity extends Activity {
         String status;
         if (downloadingVoice) {
             status = downloadStatus();
+        } else if (interpreting) {
+            status = "Interprétation IA locale…";
         } else if (voiceInFlight) {
             status = switch (voicePhase) {
                 case LOADING -> "Préparation de Whisper…";
@@ -470,6 +496,76 @@ public final class MainActivity extends Activity {
 
     private String downloadStatus() {
         return "Téléchargement du modèle · " + downloadProgress + " %";
+    }
+
+    private TextView intentButton() {
+        intentControl = button(intentLabel(), false, this::showIntentOptions);
+        return intentControl;
+    }
+
+    private String intentLabel() {
+        if (downloadingIntent) return "IA locale · " + intentProgress + " %";
+        return intentEnabled ? "IA locale activée" : "IA locale";
+    }
+
+    private void refreshIntentControl() {
+        if (intentControl != null) intentControl.setText(intentLabel());
+    }
+
+    private void showIntentOptions() {
+        stopVoiceInteraction();
+        if (!setup) renderEntry();
+        AlertDialog.Builder options = new AlertDialog.Builder(this).setTitle("Compréhension IA locale");
+        if (!assistant.supported()) {
+            options.setMessage("Cette option requiert un téléphone Android 64 bits. Le mode vocal rapide est disponible.")
+                    .setPositiveButton("Fermer", null);
+        } else {
+            options.setMessage("Qwen aide à interpréter les phrases de jeu non comprises par le mode rapide. "
+                    + "Le modèle est local et peut prendre quelques secondes. Télécharger environ 491 Mo à la première activation.");
+            options.setNegativeButton("Fermer", null);
+            if (downloadingIntent) {
+                options.setPositiveButton("Arrêter le téléchargement", (dialog, which) -> {
+                    assistant.cancelDownload();
+                    downloadingIntent = false;
+                    refreshIntentControl();
+                });
+            } else if (intentEnabled) {
+                options.setPositiveButton("Désactiver", (dialog, which) -> setIntentEnabled(false));
+            } else if (assistant.available()) {
+                options.setPositiveButton("Activer", (dialog, which) -> setIntentEnabled(true));
+            } else {
+                options.setPositiveButton("Télécharger et activer", (dialog, which) -> downloadIntent());
+            }
+        }
+        AlertDialog dialog = options.create();
+        dialog.setOnDismissListener(ignored -> maybeListen());
+        dialog.show();
+    }
+
+    private void setIntentEnabled(boolean enabled) {
+        intentEnabled = enabled;
+        preferences.edit().putBoolean(INTENT_ASSIST, enabled).apply();
+        if (!enabled) assistant.releaseModel();
+        refreshIntentControl();
+    }
+
+    private void downloadIntent() {
+        downloadingIntent = true;
+        intentProgress = 0;
+        refreshIntentControl();
+        assistant.download(percent -> {
+            intentProgress = percent;
+            refreshIntentControl();
+        }, success -> {
+            downloadingIntent = false;
+            if (success) setIntentEnabled(true);
+            refreshIntentControl();
+            if (resumed) {
+                String message = success ? "Compréhension IA activée."
+                        : "Téléchargement de l’IA interrompu. Vérifie la connexion et l’espace disponible.";
+                Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+            }
+        });
     }
 
     private void renderNotice() {
@@ -538,7 +634,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showTurn(Match.Turn turn) {
-        if (voiceInFlight) {
+        if (voiceInFlight || interpreting) {
             stopVoiceInteraction();
             renderEntry();
         }
@@ -604,7 +700,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean readyToLaunchVoice() {
-        return voiceMode && resumed && hasWindowFocus() && !announcing && canListen() && voiceAvailable();
+        return voiceMode && resumed && hasWindowFocus() && !announcing && !interpreting && canListen() && voiceAvailable();
     }
 
     private void setVoiceMode(boolean enabled) {
@@ -633,6 +729,10 @@ public final class MainActivity extends Activity {
     }
 
     private void stopVoiceInteraction() {
+        if (interpreting) {
+            interpreting = false;
+            assistant.cancel();
+        }
         if (announcing) {
             announcing = false;
             speaker.cancel();
@@ -767,8 +867,11 @@ public final class MainActivity extends Activity {
             }
             case CORRECT -> {
                 if (pending != null) {
+                    boolean replacement = pendingReplacement;
                     discardPending();
-                    announce("Quel score veux-tu compter ?");
+                    correctingLast = replacement;
+                    announce(replacement ? "Quel était le score de la dernière volée ?"
+                            : "Quel score veux-tu compter ?");
                 } else {
                     correctingLast = match.lastTurn() != null;
                     announce(correctingLast ? "Quel était le score de la dernière volée ?"
@@ -777,7 +880,7 @@ public final class MainActivity extends Activity {
             }
             case REPEAT -> {
                 Match.Turn last = match.lastTurn();
-                if (pending != null) announce(ScoreSpeech.proposed(match, pending));
+                if (pending != null) announce(ScoreSpeech.proposed(pendingMatch(), pending));
                 else if (last != null) announce(ScoreSpeech.recorded(match, last));
                 else announce(ScoreSpeech.finish(match));
             }
@@ -800,34 +903,87 @@ public final class MainActivity extends Activity {
     }
 
     private void proposeFromSpeech(String transcript) {
+        ScoreInput score;
         try {
-            ScoreInput score = NaturalVoice.score(transcript, match.cricket());
+            score = NaturalVoice.score(transcript, match.cricket());
+        } catch (IllegalArgumentException unclear) {
+            VoiceInterpretation.Request request = intentEnabled && assistant.available() && !downloadingIntent
+                    ? VoiceInterpretation.prepare(transcript, match.cricket()) : null;
+            if (request != null) {
+                interpretSpeech(transcript, unclear.getMessage(), request);
+            } else {
+                unclearSpeech(transcript, unclear.getMessage());
+            }
+            return;
+        }
+
+        try {
             if (pending == null && match.lastTurn() != null
                     && (correctingLast || NaturalVoice.correctsPrevious(transcript))) {
                 Match corrected = match.beforeLastTurn();
                 Match.Turn turn = corrected.apply(score);
                 match = corrected;
                 recorded(turn, true);
+            } else if (voiceMode && !confirmVoice && pending == null) {
+                recorded(match.apply(score), false);
             } else {
-                match.validate(score);
-                if (voiceMode && !confirmVoice && pending == null) {
-                    recorded(match.apply(score), false);
-                } else {
-                    pending = score;
-                    pendingText = transcript;
-                    clarifyRetried = false;
-                    notice = null;
-                    announce(ScoreSpeech.proposed(match, pending));
-                }
+                showProposal(score, transcript, pendingReplacement, false);
             }
         } catch (IllegalArgumentException invalid) {
-            showNotice("Entendu « " + transcript + " ». " + invalid.getMessage());
-            if (!clarifyRetried) {
-                clarifyRetried = true;
-                announce(invalid.getMessage());
-            } else {
-                maybeListen();
+            unclearSpeech(transcript, invalid.getMessage());
+        }
+    }
+
+    private void interpretSpeech(String transcript, String defaultMessage, VoiceInterpretation.Request request) {
+        interpreting = true;
+        renderEntry();
+        assistant.resolve(request, match.cricket(), proposal -> {
+            interpreting = false;
+            if (!activeRound()) return;
+            if (proposal == null) {
+                unclearSpeech(transcript, defaultMessage);
+                return;
             }
+            try {
+                applyInterpretation(transcript, proposal);
+            } catch (IllegalArgumentException invalid) {
+                unclearSpeech(transcript, invalid.getMessage());
+            }
+        });
+    }
+
+    void applyInterpretation(String transcript, VoiceInterpretation.Proposal proposal) {
+        switch (proposal.action()) {
+            case TABLE -> handleCommand(VoiceCommand.SCORES);
+            case FINISH -> handleCommand(VoiceCommand.FINISH);
+            case SCORE, REPLACE -> {
+                boolean replacement = proposal.action() == VoiceInterpretation.Action.REPLACE
+                        || pendingReplacement || correctingLast
+                        || (pending == null && match.lastTurn() != null && NaturalVoice.correctsPrevious(transcript));
+                showProposal(proposal.score(), transcript, replacement, true);
+            }
+        }
+    }
+
+    private void showProposal(ScoreInput score, String transcript, boolean replacement, boolean fromAssistant) {
+        Match target = replacement ? match.beforeLastTurn() : match;
+        target.validate(score);
+        pending = score;
+        pendingText = transcript;
+        pendingReplacement = replacement;
+        pendingFromAssistant = fromAssistant;
+        clarifyRetried = false;
+        notice = null;
+        announce(ScoreSpeech.proposed(target, pending));
+    }
+
+    private void unclearSpeech(String transcript, String message) {
+        showNotice("Entendu « " + transcript + " ». " + message);
+        if (!clarifyRetried) {
+            clarifyRetried = true;
+            announce(message);
+        } else {
+            maybeListen();
         }
     }
 
@@ -845,7 +1001,7 @@ public final class MainActivity extends Activity {
 
     private ScoreInput checkedInput(String input) {
         ScoreInput parsed = ScoreInput.parse(input, match.cricket());
-        match.validate(parsed);
+        pendingMatch().validate(parsed);
         return parsed;
     }
 
@@ -873,9 +1029,10 @@ public final class MainActivity extends Activity {
                 try {
                     pending = checkedInput(manual.getText().toString());
                     pendingText = null;
+                    pendingFromAssistant = false;
                     notice = null;
                     dialog.dismiss();
-                    announce(ScoreSpeech.proposed(match, pending));
+                    announce(ScoreSpeech.proposed(pendingMatch(), pending));
                 } catch (IllegalArgumentException invalid) {
                     manual.setError(invalid.getMessage());
                 }
@@ -890,12 +1047,23 @@ public final class MainActivity extends Activity {
     }
 
     private void commitPending() {
-        if (pending != null) recorded(match.apply(pending), false);
+        if (pending == null) return;
+        Match target = pendingMatch();
+        Match.Turn turn = target.apply(pending);
+        boolean corrected = pendingReplacement;
+        match = target;
+        recorded(turn, corrected);
+    }
+
+    private Match pendingMatch() {
+        return pendingReplacement ? match.beforeLastTurn() : match;
     }
 
     private void clearPending() {
         pending = null;
         pendingText = null;
+        pendingReplacement = false;
+        pendingFromAssistant = false;
         clarifyRetried = false;
         correctingLast = false;
     }

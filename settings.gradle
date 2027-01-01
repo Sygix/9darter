@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = 'FlechettesVocales'
-include ':app'
+include ':app', ':intent-native'
