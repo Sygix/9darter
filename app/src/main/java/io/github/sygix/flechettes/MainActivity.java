@@ -920,6 +920,10 @@ public final class MainActivity extends Activity {
         try {
             if (pending == null && match.lastTurn() != null
                     && (correctingLast || NaturalVoice.correctsPrevious(transcript))) {
+                if (confirmVoice) {
+                    showProposal(score, transcript, true, false);
+                    return;
+                }
                 Match corrected = match.beforeLastTurn();
                 Match.Turn turn = corrected.apply(score);
                 match = corrected;
