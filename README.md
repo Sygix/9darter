@@ -8,6 +8,8 @@ Application Android en français pour compter les scores au 501, au 301 et au Cr
 2. Toucher **Activer la voix** pour le premier téléchargement d’environ 61 Mo, puis autoriser le micro. Après la configuration, démarrer le mode vocal en touchant **Parler** ou en activant son démarrage automatique dans les réglages de la partie.
 3. Dire par exemple « J’ai fait trois fois triple 20 ». L’app compte la volée, annonce le score et écoute le joueur suivant. Dire « Non, en fait j’ai fait soixante » remplace la dernière volée enregistrée. « Annule la dernière volée » revient au joueur précédent.
 
+Tu peux aussi dire « Simon a fait double 20, 18 et triple 1 » quand Simon joue. En 501 ou 301, cette volée vaut 61 points. « Douze, treize, quatorze » donne 39 points. Si la première transcription est ambiguë, l’app peut réécouter la même prise de son et te demander de confirmer la volée récupérée. L’IA locale, si elle est activée, peut comparer deux lectures différentes.
+
 Dis « On en est où ? » pour faire lire le tableau ou « Combien pour finir ? » pour entendre le reste et une sortie possible. En 301 ou 501, l’app annonce aussi le reste du joueur suivant et une combinaison quand il peut terminer en trois fléchettes, en tenant compte de l’option **Finir sur un double**.
 
 Le mode vocal attend la prochaine volée, même après un silence prolongé. Il garde l’écran allumé pendant la partie lorsque l’app est au premier plan. Dire « On fait une pause » ou toucher **Pause vocale** suspend l’écoute et rétablit la mise en veille normale. **Saisir** permet de passer au clavier. L’option **Confirmer chaque volée parlée** demande une validation à voix haute avant chaque enregistrement.

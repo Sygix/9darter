@@ -20,6 +20,7 @@ struct IntentModel {
     Clock::time_point deadline{};
     std::unique_ptr<llama_model, decltype(&llama_model_free)> model{nullptr, llama_model_free};
     std::unique_ptr<llama_context, decltype(&llama_free)> context{nullptr, llama_free};
+    std::vector<llama_token> cached_prompt;
 };
 
 IntentModel *model(jlong handle) {
@@ -60,8 +61,6 @@ bool decode(llama_context *context, llama_batch_ext *batch,
 std::string complete(IntentModel &instance, const std::string &prompt, const std::string &grammar) {
     auto *context = instance.context.get();
     auto *vocab = llama_model_get_vocab(instance.model.get());
-    llama_memory_clear(llama_get_memory(context), false);
-
     std::vector<llama_token> tokens(context_tokens - max_output_tokens);
     int32_t length = llama_tokenize(vocab, prompt.data(), prompt.size(), tokens.data(), tokens.size(),
             false, true);
@@ -76,7 +75,22 @@ std::string complete(IntentModel &instance, const std::string &prompt, const std
 
     std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch{
             llama_batch_ext_init(context), llama_batch_ext_free};
-    if (!batch || !decode(context, batch.get(), tokens.data(), length, 0)) return {};
+    if (!batch) return {};
+
+    // Keep the shared instructions and examples. Re-evaluate at least the last
+    // token to obtain fresh logits, even if the same phrase is repeated.
+    auto memory = llama_get_memory(context);
+    auto &cached = instance.cached_prompt;
+    int common = 0;
+    while (common < length - 1 && common < static_cast<int>(cached.size())
+            && tokens[common] == cached[common]) ++common;
+    if (common == 0 || !llama_memory_seq_rm(memory, 0, common, -1)) {
+        llama_memory_clear(memory, false);
+        common = 0;
+    }
+    cached.clear();
+    if (!decode(context, batch.get(), tokens.data() + common, length - common, common)) return {};
+    cached.assign(tokens.begin(), tokens.begin() + length);
 
     std::string answer;
     for (int i = 0; i < max_output_tokens && !abort_decode(&instance); ++i) {

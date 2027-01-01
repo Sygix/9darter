@@ -6,6 +6,8 @@ import java.util.regex.Pattern;
 final class NaturalVoice {
     private static final String FILLER = "^(?:(?:euh|heu|alors|allez|bon|ok|d accord|bien|eh bien|du coup|donc) )+";
     private static final String COURTESY = " (?:s il te plait|s il vous plait|merci)$";
+    private static final Pattern PLAYER = Pattern.compile(
+            "^(?:pour )?([a-z0-9]+(?: [a-z0-9]+){0,3}) a (?:fai[st]|marque|mis|touche|obtenu) ");
     private static final Pattern SCORE_PREFIX = Pattern.compile(
             "^(?:j ai (?:(?:fai[st]|marque|mis|touche|compte|obtenu|dit) |fini (?:sur|avec) )?"
             + "|j en ai (?:fai[st]|marque|mis) |(?:ca|cela) (?:me )?(?:fait|donne) |"
@@ -79,16 +81,40 @@ final class NaturalVoice {
         return correction.find() && !correction.group().matches("(?:(?:attends|pardon) )+");
     }
 
-    static boolean retryWithMoreContext(String transcript, boolean cricket) {
-        if (transcript.isEmpty()) return true;
-        if (command(transcript) != VoiceCommand.NONE) return false;
+    private static final String GENERAL_HINT =
+            "Nous jouons aux fléchettes. Volée, cricket, bull, double bull, simple, double et triple.";
+
+    static String hint(String players, int samples, boolean quick) {
+        if (!quick) {
+            // Spelled-out numbers give the second decoder a different way to
+            // separate targets that were fused into a single digit sequence.
+            return "Partie de fléchettes avec " + players + ". Un, deux, trois, quatre, cinq, six, sept, huit, "
+                    + "neuf, dix, onze, douze, treize, quatorze, quinze, seize, dix-sept, dix-huit, dix-neuf, vingt.";
+        }
+        if (samples < SpeechSegmenter.SAMPLE_RATE * 5 / 2) return GENERAL_HINT;
+        return "Fléchettes avec " + players + ". Score de la volée en chiffres. "
+                + "Simple, double, triple, bull, raté. Triple 1, double 2, simple 3.";
+    }
+
+    static boolean needsSecondPass(String text, boolean cricket, int samples, boolean uncertainNumber) {
+        if (command(text) != VoiceCommand.NONE) return false;
+        ScoreInput score = tryScore(text, cricket);
+        if (score == null) return true;
+        if (uncertainNumber && score.hits.stream().allMatch(hit -> hit.multiplier() == 1)) return true;
+        // A single target from a long recording may be a clipped list.
+        return score.hits.size() == 1 && samples >= 3 * SpeechSegmenter.SAMPLE_RATE;
+    }
+
+    static String player(String transcript) {
+        Matcher named = PLAYER.matcher(CORRECTION.matcher(tidy(transcript)).replaceFirst(""));
+        return named.find() ? named.group(1) : null;
+    }
+
+    static ScoreInput tryScore(String transcript, boolean cricket) {
         try {
-            score(transcript, cricket);
-            return false;
+            return score(transcript, cricket);
         } catch (IllegalArgumentException unclear) {
-            String words = tidy(transcript);
-            return SCORE_PREFIX.matcher(words).find() || correctsPrevious(transcript)
-                    || words.matches(".*\\b(?:[0-9]+|double|triple|bull|bulle|score|volee|marque|finir)\\b.*");
+            return null;
         }
     }
 
@@ -97,6 +123,7 @@ final class NaturalVoice {
         String words = CORRECTION.matcher(tidy(cricket ? text : joinFrenchNumbers(text))).replaceFirst("")
                 .replaceFirst("^pour moi ", "")
                 .trim();
+        words = PLAYER.matcher(words).replaceFirst("");
         words = SCORE_PREFIX.matcher(words).replaceFirst("")
                 .replaceFirst("^(?:un )?total de ", "")
                 .replaceFirst(SCORE_SUFFIX, "")
@@ -123,7 +150,16 @@ final class NaturalVoice {
     }
 
     static String normalizeTargetWords(String words) {
-        return words.replaceAll("\\b(simple|double|triple)s? vin\\b", "$1 vingt")
+        return words.replaceAll("\\b(simple|double|triple)s? (?:vin|vain)\\b", "$1 vingt")
+                .replaceAll("\\bdix huites?\\b", "dix huit")
+                .replaceAll("\\b(1[0-9]|20)(1[0-9]|20)(1[0-9]|20)\\b", "$1 $2 $3")
+                .replaceAll("\\b(simple|double|triple)(?: en| un)($| (?=et |puis |ensuite ))", "$1 1$2")
+                .replaceAll("\\b(tripl|doubl)ants?\\b", "$1e 1")
+                .replaceAll("\\b(simple|double|triple) (20|1[0-9])(1[0-9]|20)\\b", "$1 $2 $3")
+                .replaceAll("\\b([1-9]|1[0-9]|20) (?:et puis|et aussi) ", "$1 puis ")
+                .replaceAll("\\btreze\\b", "treize")
+                .replaceAll("\\bd ouze\\b", "douze")
+                .replaceAll("\\btrei\\b", "treize")
                 // In a qualified target, 21–23 are invalid. Whisper can join
                 // « vingt trois fois » into « 23 fois ».
                 .replaceAll("\\b(simple|double|triple)s? 2([123]) fois\\b", "$1 20 $2 fois");

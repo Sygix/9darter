@@ -80,7 +80,7 @@ Java_io_github_sygix_flechettes_NativeWhisper_voiceProbability(
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_io_github_sygix_flechettes_NativeWhisper_transcribe(
-        JNIEnv *env, jclass, jlong handle, jshortArray audio, jint threads, jboolean quick) {
+        JNIEnv *env, jclass, jlong handle, jshortArray audio, jint threads, jstring hint, jboolean quick) {
     int length = env->GetArrayLength(audio);
     if (length <= 0 || length > max_samples) return nullptr;
 
@@ -92,7 +92,8 @@ Java_io_github_sygix_flechettes_NativeWhisper_transcribe(
     });
     env->ReleaseShortArrayElements(audio, pcm, JNI_ABORT);
 
-    auto params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+    auto params = whisper_full_default_params(quick ? WHISPER_SAMPLING_GREEDY : WHISPER_SAMPLING_BEAM_SEARCH);
+    params.beam_search.beam_size = 3;
     params.language = "fr";
     params.n_threads = std::clamp(static_cast<int>(threads), 1, 4);
     params.no_context = true;
@@ -107,13 +108,18 @@ Java_io_github_sygix_flechettes_NativeWhisper_transcribe(
     // Each encoder frame represents 20 ms. Give short turns a quiet tail
     // without encoding the whole 30-second window.
     if (quick) {
+        const int tail = length >= 40000 ? 192 : 288;
         params.audio_ctx = std::min(whisper_n_audio_ctx(model(handle)->speech.get()),
-                (length + 319) / 320 + 288);
+                (length + 319) / 320 + tail);
     }
-    params.initial_prompt = "Nous jouons aux fléchettes. Volée, cricket, bull, double bull, simple, double et triple.";
+    const char *prompt = env->GetStringUTFChars(hint, nullptr);
+    if (!prompt) return nullptr;
+    params.initial_prompt = prompt;
 
     auto *speech = model(handle)->speech.get();
-    if (whisper_full(speech, params, samples.data(), length) != 0) return nullptr;
+    int result_code = whisper_full(speech, params, samples.data(), length);
+    env->ReleaseStringUTFChars(hint, prompt);
+    if (result_code != 0) return nullptr;
 
     std::string text;
     for (int i = 0; i < whisper_full_n_segments(speech); ++i) {
@@ -130,4 +136,17 @@ Java_io_github_sygix_flechettes_NativeWhisper_transcribe(
 extern "C" JNIEXPORT void JNICALL
 Java_io_github_sygix_flechettes_NativeWhisper_close(JNIEnv *, jclass, jlong handle) {
     delete model(handle);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_io_github_sygix_flechettes_NativeWhisper_uncertainNumber(JNIEnv *, jclass, jlong handle) {
+    auto *speech = model(handle)->speech.get();
+    for (int i = 0; i < whisper_full_n_segments(speech); ++i) {
+        for (int j = 0; j < whisper_full_n_tokens(speech, i); ++j) {
+            if (whisper_full_get_token_p(speech, i, j) >= 0.5f) continue;
+            const char *token = whisper_full_get_token_text(speech, i, j);
+            if (token && std::string(token).find_first_of("0123456789") != std::string::npos) return JNI_TRUE;
+        }
+    }
+    return JNI_FALSE;
 }

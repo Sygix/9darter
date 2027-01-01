@@ -813,7 +813,7 @@ public final class MainActivity extends Activity {
         voiceInFlight = true;
         voicePhase = LocalVoice.Phase.LOADING;
         renderEntry();
-        listener.listen(match.cricket(), new LocalVoice.Listener() {
+        listener.listen(match.cricket(), String.join(", ", match.names), new LocalVoice.Listener() {
             @Override
             public void onPhase(LocalVoice.Phase phase) {
                 voicePhase = phase;
@@ -821,9 +821,9 @@ public final class MainActivity extends Activity {
             }
 
             @Override
-            public void onText(String transcript) {
+            public void onText(String transcript, String alternate) {
                 voiceInFlight = false;
-                acceptTranscript(transcript);
+                acceptTranscript(transcript, alternate);
             }
 
             @Override
@@ -836,8 +836,12 @@ public final class MainActivity extends Activity {
     }
 
     void acceptTranscript(String transcript) {
+        acceptTranscript(transcript, "");
+    }
+
+    void acceptTranscript(String transcript, String alternate) {
         if (!canListen()) return;
-        if (transcript.isEmpty()) {
+        if (transcript.isEmpty() && alternate.isEmpty()) {
             renderEntry();
             maybeListen();
             return;
@@ -847,7 +851,7 @@ public final class MainActivity extends Activity {
             clarifyRetried = false;
             handleCommand(command);
         } else {
-            proposeFromSpeech(transcript);
+            proposeFromSpeech(transcript, alternate);
         }
     }
 
@@ -902,36 +906,79 @@ public final class MainActivity extends Activity {
         announce("Dernière volée annulée. " + ScoreSpeech.finish(match));
     }
 
-    private void proposeFromSpeech(String transcript) {
-        ScoreInput score;
-        try {
-            score = NaturalVoice.score(transcript, match.cricket());
-        } catch (IllegalArgumentException unclear) {
-            VoiceInterpretation.Request request = intentEnabled && assistant.available() && !downloadingIntent
-                    ? VoiceInterpretation.prepare(transcript, match.cricket()) : null;
-            if (request != null) {
-                interpretSpeech(transcript, unclear.getMessage(), request);
-            } else {
-                unclearSpeech(transcript, unclear.getMessage());
+    private void proposeFromSpeech(String transcript, String alternate) {
+        boolean cricket = match.cricket();
+        boolean replacement = pendingReplacement || (pending == null && match.lastTurn() != null
+                && (correctingLast || NaturalVoice.correctsPrevious(transcript)
+                    || NaturalVoice.correctsPrevious(alternate)));
+        int player = replacement ? match.lastTurn().player() : match.currentPlayer();
+        String expected = match.names.get(player);
+        boolean confirm = confirmVoice || pending != null || !voiceMode;
+        for (String phrase : new String[]{transcript, alternate}) {
+            String name = NaturalVoice.player(phrase);
+            if (name == null || name.equals(ScoreInput.normalize(expected))) continue;
+            for (String other : match.names) {
+                if (name.equals(ScoreInput.normalize(other))) {
+                    unclearSpeech(phrase, "La volée attendue est celle de " + expected + ".");
+                    return;
+                }
             }
-            return;
+            // A name can be misheard. Never silently assign it to another player.
+            confirm = true;
+        }
+
+        ScoreInput score = NaturalVoice.tryScore(transcript, cricket);
+        ScoreInput retry = alternate.isEmpty() ? null : NaturalVoice.tryScore(alternate, cricket);
+        if (score == null && retry == null) {
+            VoiceCommand command = NaturalVoice.command(alternate);
+            if (command == VoiceCommand.SCORES || command == VoiceCommand.FINISH
+                    || command == VoiceCommand.REPEAT || command == VoiceCommand.STOP) {
+                handleCommand(command);
+                return;
+            }
+        }
+        if (retry != null && (score == null || retry.hits.size() != score.hits.size())) {
+            // A shorter reading must not discard darts from the longer list.
+            if (score == null || retry.hits.size() > score.hits.size()) {
+                score = retry;
+                transcript = alternate;
+            }
+            confirm = true;
+        }
+        boolean conflict = retry != null && retry.hits.size() == score.hits.size()
+                && !retry.encoded().equals(score.encoded());
+        if (score == null || conflict) {
+            String message = "Je n’ai pas compris. Répète la volée.";
+            // The beam decoder is the stronger reading for an uncertain number.
+            String preferred = alternate.isEmpty() ? transcript : alternate;
+            String fallback = alternate.isEmpty() ? "" : transcript;
+            VoiceInterpretation.Request request = intentEnabled && assistant.available() && !downloadingIntent
+                    ? VoiceInterpretation.prepare(preferred, fallback, cricket) : null;
+            if (request != null) {
+                String heard = alternate.isEmpty() || alternate.equals(transcript) ? transcript
+                        : transcript.isEmpty() ? alternate : transcript + " / " + alternate;
+                interpretSpeech(heard, message, request);
+                return;
+            }
+            if (score == null) {
+                unclearSpeech(transcript.isEmpty() ? alternate : transcript, message);
+                return;
+            }
+            score = retry;
+            transcript = alternate;
+            confirm = true;
         }
 
         try {
-            if (pending == null && match.lastTurn() != null
-                    && (correctingLast || NaturalVoice.correctsPrevious(transcript))) {
-                if (confirmVoice) {
-                    showProposal(score, transcript, true, false);
-                    return;
-                }
+            if (confirm || (!alternate.isEmpty() && retry == null)) {
+                showProposal(score, transcript, replacement, false);
+            } else if (replacement) {
                 Match corrected = match.beforeLastTurn();
                 Match.Turn turn = corrected.apply(score);
                 match = corrected;
                 recorded(turn, true);
-            } else if (voiceMode && !confirmVoice && pending == null) {
-                recorded(match.apply(score), false);
             } else {
-                showProposal(score, transcript, pendingReplacement, false);
+                recorded(match.apply(score), false);
             }
         } catch (IllegalArgumentException invalid) {
             unclearSpeech(transcript, invalid.getMessage());

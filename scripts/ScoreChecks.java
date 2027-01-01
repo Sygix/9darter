@@ -117,6 +117,7 @@ public final class ScoreChecks {
                 "correction sans déplacer le prochain joueur");
         checkCheckout();
         checkAssistant();
+        checkSpokenLists();
         reject(() -> NaturalVoice.score("Il me reste soixante.", false));
         reject(() -> NaturalVoice.score("Non, pas soixante.", false));
         checkSegmentation();
@@ -138,11 +139,20 @@ public final class ScoreChecks {
         segments.accept(frame, 0.8f);
         expect(segments.accept(frame, 0.8f) == SpeechSegmenter.State.SPEECH, "début de phrase");
         segments.accept(frame, 0.8f);
-        for (int i = 0; i < 9; i++) {
-            expect(segments.accept(frame, 0.05f) == SpeechSegmenter.State.SPEECH, "pause courte");
+        for (int i = 1; i < 15; i++) {
+            SpeechSegmenter.State state = segments.accept(frame, 0.05f);
+            expect(state == (i == 8 ? SpeechSegmenter.State.PREVIEW : SpeechSegmenter.State.SPEECH),
+                    "lecture anticipée pendant la pause");
         }
         expect(segments.accept(frame, 0.05f) == SpeechSegmenter.State.COMPLETE, "fin de phrase");
         expect(segments.utterance().length == 11 * frame.length, "pré-enregistrement et fin de phrase");
+        segments.reset();
+        for (int i = 0; i < 4; i++) segments.accept(frame, 0.85f);
+        for (int i = 0; i < 11; i++) segments.accept(frame, 0.05f);
+        expect(segments.accept(frame, 0.85f) == SpeechSegmenter.State.SPEECH && segments.resumedSpeech(),
+                "la suite de la volée invalide la première lecture");
+        for (int i = 0; i < 15; i++) segments.accept(frame, 0.05f);
+        expect(segments.utterance().length == 20 * frame.length, "les deux fragments sont conservés");
         segments.reset();
         expect(segments.accept(frame, 0.1f) == SpeechSegmenter.State.WAITING, "réarmement continu");
     }
@@ -169,20 +179,56 @@ public final class ScoreChecks {
                 "sortie double annoncée");
     }
 
+    private static void checkSpokenLists() {
+        for (String phrase : List.of("Simon a fait double 20 18 et triple 1",
+                "Simon a fait double vingt, dix-huit et triple un",
+                "Simon a fait double vin, 18 et triplant", "Simon a fait double 2018 et triple 1",
+                "Simon a fait double vingt-dix-huites et triplants.")) {
+            ScoreInput score = NaturalVoice.score(phrase, false);
+            expect(score.encoded().equals("D20 18 T1") && score.total == 61, "volée mixte " + phrase);
+            expect(!NaturalVoice.needsSecondPass(phrase, false, 56000, false), "lecture directe " + phrase);
+            expect(NaturalVoice.player(phrase).equals("simon"), "joueur annoncé");
+            expect(NaturalVoice.score(phrase, true).encoded().equals("D20 18 T1"), "cibles Cricket");
+        }
+        for (String phrase : List.of("12, 13, 14", "douze treize quatorze", "121314", "12 13 et 14")) {
+            ScoreInput score = NaturalVoice.score(phrase, false);
+            expect(score.encoded().equals("12 13 14") && score.total == 39, "trois simples " + phrase);
+        }
+        expect(NaturalVoice.needsSecondPass("D’où es-tu ?", false, 24000, false), "réécoute sans mot-clé");
+        expect(NaturalVoice.needsSecondPass("Double vingt", false, 64000, false), "phrase longue tronquée");
+        expect(!NaturalVoice.needsSecondPass("Oui", false, 12000, false), "confirmation immédiate");
+        expect(NaturalVoice.needsSecondPass("12, 3, 14", false, 30000, true), "nombre incertain");
+        expect(!NaturalVoice.needsSecondPass("12, 13, 14", false, 30000, false), "liste claire");
+        expect(VoiceInterpretation.prepare("D’où es-tu ?", false) == null, "aucun score inventé");
+        VoiceInterpretation.Request rescue = VoiceInterpretation.prepare("D’où es-tu ?", "12 13 14", false);
+        expect(rescue.grammar().contains("\"DARTS S12 S13 S14\""), "seconde lecture exploitable");
+        VoiceInterpretation.Request mixed = VoiceInterpretation.prepare(
+                "Les flèches donnent double vingt, 18 et triple un.", false);
+        expect(mixed.grammar().equals("root ::= \"UNKNOWN\" | \"DARTS D20 S18 T1\"\n"),
+                "aucune option de score partiel");
+        expect(VoiceInterpretation.prepare("Simon a fait double 28 et triple 1", false) == null,
+                "pas de triple isolé si la première cible est impossible");
+        expect(VoiceInterpretation.prepare("Simon a fait double 20, 18 et triple", false) == null,
+                "pas de proposition tronquée");
+        expect(VoiceInterpretation.prepare("Simon a fait double 20 18 et triple 1 puis 9", false) == null,
+                "quatrième cible refusée");
+        expect(VoiceInterpretation.prepare("Pas double 20, 18 et triple 1", false) == null, "négation");
+    }
+
     private static void checkAssistant() {
         VoiceInterpretation.Request score = VoiceInterpretation.prepare(
                 "Sur cette volée, ça me donne quatre-vingt-dix points.", false);
-        expect(score != null && score.grammar().contains("total ::= \"90\""),
+        expect(score != null && score.grammar().contains("\"SCORE 90\""),
                 "l’IA ne peut choisir que le total entendu");
         expect(VoiceInterpretation.prepare("On a pris trois boissons.", false) == null,
                 "les phrases hors jeu ne sollicitent pas le modèle");
         VoiceInterpretation.Request cricket = VoiceInterpretation.prepare(
                 "Les flèches ont donné un simple dix-neuf et une bulle.", true);
-        expect(cricket != null && cricket.grammar().contains("darts ::= \"S19 B\""),
+        expect(cricket != null && cricket.grammar().contains("\"DARTS S19 B\""),
                 "les cibles sont conservées dans l’ordre");
         VoiceInterpretation.Request repeated = VoiceInterpretation.prepare(
                 "Les deux premières dans le triple vin, la dernière dans le double 16.", false);
-        expect(repeated != null && repeated.grammar().contains("\"T20 T20 D16\""),
+        expect(repeated != null && repeated.grammar().contains("\"DARTS T20 T20 D16\""),
                 "les corrections de transcription restent disponibles pour l’IA");
         expect(VoiceInterpretation.decode("DARTS T20 T20 T20", false).score().total == 180,
                 "une proposition conserve le détail des fléchettes");

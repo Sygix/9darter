@@ -20,7 +20,7 @@ final class LocalVoice {
 
     interface Listener {
         void onPhase(Phase phase);
-        void onText(String text);
+        void onText(String text, String alternate);
         void onError(String message);
     }
 
@@ -58,11 +58,11 @@ final class LocalVoice {
         });
     }
 
-    void listen(boolean cricket, Listener listener) {
+    void listen(boolean cricket, String players, Listener listener) {
         if (closed || active != null) return;
         Capture capture = new Capture(listener);
         active = capture;
-        worker.execute(() -> runCapture(capture, cricket));
+        worker.execute(() -> runCapture(capture, cricket, players));
     }
 
     void cancel() {
@@ -80,8 +80,9 @@ final class LocalVoice {
         worker.shutdown();
     }
 
-    private void runCapture(Capture capture, boolean cricket) {
+    private void runCapture(Capture capture, boolean cricket, String players) {
         String text = "";
+        String alternate = "";
         String error = null;
         try {
             if (model == 0) {
@@ -90,14 +91,12 @@ final class LocalVoice {
             }
             if (capture.cancelled) return;
             NativeWhisper.resetVoiceActivity(model);
-            short[] samples = record(capture);
-            if (samples != null && !capture.cancelled) {
-                phase(capture, Phase.TRANSCRIBING);
-                int threads = Math.min(4, Runtime.getRuntime().availableProcessors());
-                text = transcribe(samples, threads, true);
-                if (!capture.cancelled && NaturalVoice.retryWithMoreContext(text, cricket)) {
-                    text = transcribe(samples, threads, false);
-                }
+            Recording recording = record(capture, players);
+            if (recording == null || capture.cancelled) return;
+            text = recording.text();
+            if (NaturalVoice.needsSecondPass(text, cricket, recording.samples().length,
+                    NativeWhisper.uncertainNumber(model))) {
+                alternate = transcribe(recording.samples(), players, false);
             }
         } catch (SecurityException unavailable) {
             error = "Le micro est indisponible. Autorise son accès ou utilise la saisie manuelle.";
@@ -107,16 +106,20 @@ final class LocalVoice {
             Log.w("DartsVoice", "Local voice capture failed", failure);
             error = "La voix locale n’a pas pu analyser cette phrase. Réessaie ou saisis le score.";
         }
-        finish(capture, text, error);
+        finish(capture, text, alternate, error);
     }
 
-    private String transcribe(short[] samples, int threads, boolean quick) throws IOException {
-        byte[] result = NativeWhisper.transcribe(model, samples, threads, quick);
+    private String transcribe(short[] samples, String players, boolean quick) throws IOException {
+        int threads = Math.min(4, Runtime.getRuntime().availableProcessors());
+        String hint = NaturalVoice.hint(players, samples.length, quick);
+        byte[] result = NativeWhisper.transcribe(model, samples, threads, hint, quick);
         if (result == null) throw new IOException("La transcription a échoué.");
         return new String(result, StandardCharsets.UTF_8).trim();
     }
 
-    private short[] record(Capture capture) throws IOException {
+    private record Recording(short[] samples, String text) {}
+
+    private Recording record(Capture capture, String players) throws IOException {
         int minimum = AudioRecord.getMinBufferSize(SpeechSegmenter.SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         if (minimum <= 0) throw new IOException("Le format du micro est indisponible.");
@@ -126,23 +129,28 @@ final class LocalVoice {
                         .setSampleRate(SpeechSegmenter.SAMPLE_RATE)
                         .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                .setBufferSizeInBytes(Math.max(minimum, SpeechSegmenter.FRAME_SAMPLES * 6))
+                .setBufferSizeInBytes(Math.max(minimum, SpeechSegmenter.SAMPLE_RATE * Short.BYTES * 4))
                 .build();
         try {
             if (!capture.start(recorder)) return null;
             phase(capture, Phase.LISTENING);
-            return readSpeech(capture, recorder);
+            return readSpeech(capture, recorder, players);
         } finally {
             capture.release(recorder);
         }
     }
 
-    private short[] readSpeech(Capture capture, AudioRecord recorder) throws IOException {
+    private Recording readSpeech(Capture capture, AudioRecord recorder, String players) throws IOException {
         short[] frame = new short[SpeechSegmenter.FRAME_SAMPLES];
         SpeechSegmenter segments = new SpeechSegmenter();
+        Recording preview = null;
         int filled = 0;
         while (!capture.cancelled) {
-            int read = recorder.read(frame, filled, frame.length - filled, AudioRecord.READ_BLOCKING);
+            // AudioRecord continues buffering while Whisper decodes the first pause.
+            int mode = preview != null && segments.canFinishPreview()
+                    ? AudioRecord.READ_NON_BLOCKING : AudioRecord.READ_BLOCKING;
+            int read = recorder.read(frame, filled, frame.length - filled, mode);
+            if (preview != null && read == 0) return preview;
             if (capture.cancelled) break;
             if (read <= 0) throw new IOException("Le micro ne renvoie plus d’audio.");
             filled += read;
@@ -152,7 +160,23 @@ final class LocalVoice {
             float voice = NativeWhisper.voiceProbability(model, frame);
             if (voice < 0) throw new IOException("La détection de la voix a échoué.");
             switch (segments.accept(frame, voice)) {
-                case COMPLETE -> { return segments.utterance(); }
+                case COMPLETE -> {
+                    if (preview != null && !segments.resumedSpeech()) return preview;
+                    short[] samples = segments.utterance();
+                    phase(capture, Phase.TRANSCRIBING);
+                    return new Recording(samples, transcribe(samples, players, true));
+                }
+                case PREVIEW -> {
+                    phase(capture, Phase.TRANSCRIBING);
+                    short[] samples = segments.utterance();
+                    preview = new Recording(samples, transcribe(samples, players, true));
+                }
+                case SPEECH -> {
+                    if (preview != null && segments.resumedSpeech()) {
+                        preview = null;
+                        phase(capture, Phase.LISTENING);
+                    }
+                }
                 case SILENT -> {
                     segments.reset();
                     NativeWhisper.resetVoiceActivity(model);
@@ -169,11 +193,11 @@ final class LocalVoice {
         });
     }
 
-    private void finish(Capture capture, String text, String error) {
+    private void finish(Capture capture, String text, String alternate, String error) {
         main.post(() -> {
             if (active != capture) return;
             active = null;
-            if (error == null) capture.listener.onText(text);
+            if (error == null) capture.listener.onText(text, alternate);
             else capture.listener.onError(error);
         });
     }

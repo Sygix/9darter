@@ -7,10 +7,11 @@ final class SpeechSegmenter {
     static final int FRAME_SAMPLES = 1024;
     private static final int PRE_ROLL = 6;
     private static final int MAX_SPEECH_FRAMES = 240;
-    private static final int END_PAUSE_FRAMES = 10;
+    private static final int PREVIEW_PAUSE_FRAMES = 8;
+    private static final int END_PAUSE_FRAMES = 15;
     private static final int MIN_VOICED_FRAMES = 3;
 
-    enum State { WAITING, SPEECH, COMPLETE, SILENT }
+    enum State { WAITING, SPEECH, PREVIEW, COMPLETE, SILENT }
 
     private final short[] preRoll = new short[PRE_ROLL * FRAME_SAMPLES];
     private final short[] audio = new short[(MAX_SPEECH_FRAMES + PRE_ROLL) * FRAME_SAMPLES];
@@ -50,7 +51,16 @@ final class SpeechSegmenter {
         if (quietFrames >= END_PAUSE_FRAMES || recordedFrames >= MAX_SPEECH_FRAMES) {
             return totalVoiced >= MIN_VOICED_FRAMES ? State.COMPLETE : State.SILENT;
         }
+        if (quietFrames == PREVIEW_PAUSE_FRAMES && totalVoiced >= MIN_VOICED_FRAMES) return State.PREVIEW;
         return State.SPEECH;
+    }
+
+    boolean resumedSpeech() {
+        return started && quietFrames == 0;
+    }
+
+    boolean canFinishPreview() {
+        return quietFrames >= 10;
     }
 
     void reset() {

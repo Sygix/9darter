@@ -19,7 +19,8 @@ final class VoiceInterpretation {
 
     private static final String TARGET = "([1-9]|1[0-9]|20)(?![0-9])";
     private static final Pattern QUALIFIED = Pattern.compile("\\b(simple|double|triple)s? (?:en |sur |le )?" + TARGET);
-    private static final Pattern POST_QUALIFIED = Pattern.compile("\\b" + TARGET + " (simple|double|triple)\\b");
+    private static final Pattern SINGLE = Pattern.compile("\\b(\\d+)\\b(?! ?(?:fois|x|premier\\w*|dernier\\w*|flechettes?|simples|doubles|triples|bulls|bulles)\\b)");
+    private static final Pattern POST_QUALIFIED = Pattern.compile("\\b" + TARGET + " (simple|double|triple)\\b(?! \\d)");
     private static final Pattern BULL = Pattern.compile("\\b(double )?(?:bull|bulle|centre)\\b");
     private static final Pattern MISS = Pattern.compile("\\b(?:rate|ratee|manque|manquee|dehors|miss)\\b");
     private static final Pattern REPETITION = Pattern.compile("\\b[23] ?(?:x|fois|premier\\w*|dernier\\w*|flechettes?"
@@ -44,7 +45,26 @@ final class VoiceInterpretation {
     private VoiceInterpretation() {}
 
     static Request prepare(String transcript, boolean cricket) {
-        if (transcript.isEmpty() || transcript.length() > 320) return null;
+        return prepare(transcript, "", cricket);
+    }
+
+    static Request prepare(String first, String second, boolean cricket) {
+        Set<String> choices = new LinkedHashSet<>();
+        choices.add("UNKNOWN");
+        String primary = candidates(first, cricket, choices);
+        String alternate = candidates(second, cricket, choices);
+        if (choices.size() == 1) return null;
+        StringJoiner options = new StringJoiner(" | ");
+        for (String choice : choices) options.add("\"" + choice + "\"");
+        String words = primary;
+        if (!alternate.isEmpty() && !alternate.equals(primary)) {
+            words = primary.isEmpty() ? alternate : "deux transcriptions de la meme volee : " + primary + " / " + alternate;
+        }
+        return new Request(prompt(words), "root ::= " + options + "\n");
+    }
+
+    private static String candidates(String transcript, boolean cricket, Set<String> choices) {
+        if (transcript.isEmpty() || transcript.length() > 320) return "";
         String text = cricket ? transcript : NaturalVoice.joinFrenchNumbers(transcript);
         String words = NaturalVoice.normalizeTargetWords(ScoreInput.normalize(text));
         Set<Integer> numbers = new LinkedHashSet<>();
@@ -52,33 +72,32 @@ final class VoiceInterpretation {
         boolean question = transcript.indexOf('?') >= 0 || QUERY.matcher(words).find();
         boolean finish = question && FINISH.matcher(words).find();
         boolean table = question && TABLE.matcher(words).find();
+        if (table) choices.add("TABLE");
+        if (finish) choices.add("FINISH");
+        if (finish || table || words.matches(".*\\b(?:pas|jamais|moins|reste|restent)\\b.*")) return canonical;
+
         boolean previous = NaturalVoice.correctsPrevious(transcript) || PREVIOUS.matcher(words).find();
-        List<String> darts = dartSpelling(canonical);
-
-        List<String> alternatives = new ArrayList<>();
-        alternatives.add("\"UNKNOWN\"");
-        if (table) alternatives.add("\"TABLE\"");
-        if (finish) alternatives.add("\"FINISH\"");
-        StringJoiner totals = new StringJoiner(" | ");
-        if (!cricket && !finish && TOTAL.matcher(words).find()) {
-            for (int number : numbers) {
-                try {
-                    ScoreInput.parse(Integer.toString(number), false);
-                    totals.add("\"" + number + "\"");
-                } catch (IllegalArgumentException ignored) {
-                    // Impossible totals cannot be proposed.
+        String total = previous ? "FIX " : "SCORE ";
+        String darts = previous ? "FIXDARTS " : "DARTS ";
+        ScoreInput exact = NaturalVoice.tryScore(transcript, cricket);
+        if (exact != null) {
+            if (exact.hits.isEmpty()) choices.add(total + exact.total);
+            else {
+                StringJoiner hits = new StringJoiner(" ");
+                for (ScoreInput.Hit hit : exact.hits) {
+                    hits.add(hit.number() >= 1 && hit.number() <= 20 && hit.multiplier() == 1
+                            ? "S" + hit.number() : hit.encoded());
                 }
+                choices.add(darts + hits);
             }
+        } else if (canonical.matches(".*\\b(?:simple|double|triple|bull|bulle|centre|ratee?|manquee?|dehors|miss)\\b.*")
+                || canonical.matches(".*\\b[0-9]+ (?:et )?[0-9]+ (?:et )?[0-9]+\\b.*")) {
+            for (String list : dartSpelling(canonical)) choices.add(darts + list);
+        } else if (!cricket && numbers.size() == 1 && TOTAL.matcher(words).find()) {
+            int number = numbers.iterator().next();
+            if (NaturalVoice.tryScore(Integer.toString(number), false) != null) choices.add(total + number);
         }
-        boolean allowDarts = !darts.isEmpty() && !finish;
-        if (totals.length() != 0) alternatives.add(previous ? "\"FIX \" total" : "\"SCORE \" total");
-        if (allowDarts) alternatives.add(previous ? "\"FIXDARTS \" darts" : "\"DARTS \" darts");
-        if (alternatives.size() == 1) return null;
-
-        String grammar = "root ::= " + String.join(" | ", alternatives) + "\n";
-        if (totals.length() != 0) grammar += "total ::= " + totals + "\n";
-        if (allowDarts) grammar += "darts ::= " + String.join(" | ", darts) + "\n";
-        return new Request(prompt(canonical), grammar);
+        return canonical;
     }
 
     private static String prompt(String transcript) {
@@ -104,7 +123,8 @@ final class VoiceInterpretation {
             int end = Math.min(words.length, i + 6);
             for (; end > i; end--) {
                 String candidate = String.join(" ", Arrays.copyOfRange(words, i, end));
-                if (candidate.equals("un") || candidate.equals("une")) break;
+                if ((candidate.equals("un") || candidate.equals("une"))
+                        && (i == 0 || !words[i - 1].matches("simple|double|triple"))) break;
                 number = ScoreInput.integer(candidate);
                 if (number != null) break;
             }
@@ -131,7 +151,24 @@ final class VoiceInterpretation {
         while (matcher.find()) {
             if (!qualifiedPositions.contains(matcher.start(1))) {
                 mentions.add(new DartMention(matcher.start(1), encodedDart(matcher.group(2), matcher.group(1))));
+                qualifiedPositions.add(matcher.start(1));
             }
+        }
+        // A missing target must never turn a longer utterance into a partial score.
+        if (words.matches(".*\\b(?:simple|double|triple)\\b(?: (?:et|puis))?$")
+                && !POST_QUALIFIED.matcher(words).find()) return List.of();
+        matcher = SINGLE.matcher(words);
+        while (matcher.find()) {
+            if (qualifiedPositions.contains(matcher.start())) continue;
+            String value = matcher.group();
+            if (!value.matches("[1-9]|1[0-9]|20|25|50|0")) return List.of();
+            String hit = switch (value) {
+                case "0" -> "M";
+                case "25" -> "B";
+                case "50" -> "DB";
+                default -> "S" + value;
+            };
+            mentions.add(new DartMention(matcher.start(), hit));
         }
         matcher = BULL.matcher(words);
         while (matcher.find()) mentions.add(new DartMention(matcher.start(), matcher.group(1) == null ? "B" : "DB"));
@@ -142,14 +179,14 @@ final class VoiceInterpretation {
         if (mentions.isEmpty() || mentions.size() > 3) return alternatives;
         mentions.sort(Comparator.comparingInt(DartMention::position));
         String[] darts = mentions.stream().map(DartMention::target).toArray(String[]::new);
-        alternatives.add("\"" + String.join(" ", darts) + "\"");
+        alternatives.add(String.join(" ", darts));
         if (REPETITION.matcher(words).find()) {
             if (darts.length == 1) {
-                alternatives.add("\"" + darts[0] + " " + darts[0] + "\"");
-                alternatives.add("\"" + darts[0] + " " + darts[0] + " " + darts[0] + "\"");
+                alternatives.add(darts[0] + " " + darts[0]);
+                alternatives.add(darts[0] + " " + darts[0] + " " + darts[0]);
             } else if (darts.length == 2) {
-                alternatives.add("\"" + darts[0] + " " + darts[0] + " " + darts[1] + "\"");
-                alternatives.add("\"" + darts[0] + " " + darts[1] + " " + darts[1] + "\"");
+                alternatives.add(darts[0] + " " + darts[0] + " " + darts[1]);
+                alternatives.add(darts[0] + " " + darts[1] + " " + darts[1]);
             }
         }
         return alternatives;
