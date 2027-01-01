@@ -1,0 +1,59 @@
+name: Publier la version 1.5.0
+
+on:
+  push:
+    branches: [release/v1.5.0]
+    paths: [.github/workflows/publish-v1.5.0.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_COMMIT: 6bd008532739398c88c84fcdeabc7b8241c4f4cd
+      BASE_SHA256: 2bec0b1d79f28cc7042dd26360dafdd4cea72a32b5c30720124e4faa1a8ee976
+      PATCH_SHA256: 4cc2b36435e32338558592080ccc1735874e4897364e3bb932a24e594b78e283
+      APK_SHA256: a787e037081ee46cd3be8dccc3344ec0e0ee9ce49477862dff70c15c336112c0
+      CERT_SHA256: 65792c8f4bc90b40802249ce327d147895adc34a5f130ff207ba26465beb5faf
+      RELEASE_NOTES: Scanner photo après la volée avec correction des impacts, pavé de cibles et de chiffres, statistiques par joueur et par tour, tirage au sort du premier joueur. Le premier scan télécharge le modèle Instadarts de 2,4 Mo. Vérifie les pointes et leur ordre avant de valider.
+    steps:
+      - name: Vérifier et publier l’APK signé
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          base="flechettes-vocales-v1.4.2.apk"
+          export APK="flechettes-vocales-v1.5.0.apk"
+          gh release download v1.4.2 --repo "$GITHUB_REPOSITORY" --pattern "$base"
+          printf '%s  %s\n' "$BASE_SHA256" "$base" | sha256sum --check
+          : > update.bsdiff
+          for sha in 2c2ddb7c4af5c4d16055ffb4e0f5cda2d6cf252c 11cb8814c28843bfae4e567634af1c316bf59007; do
+            gh api "repos/$GITHUB_REPOSITORY/git/blobs/$sha" --jq .content | base64 --decode >> update.bsdiff
+          done
+          printf '%s  %s\n' "$PATCH_SHA256" update.bsdiff | sha256sum --check
+          curl --fail --location --retry 3 'https://dl.google.com/dl/android/maven2/com/google/ai/edge/litert/litert/1.4.0/litert-1.4.0.aar' -o litert.aar
+          echo '54b567572cb2d1295571c785198f87597809cbf22d6cb8acfeac23869041887d  litert.aar' | sha256sum --check
+          cp "$base" combined.bin
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            unzip -p litert.aar "jni/$abi/libtensorflowlite_jni.so" >> combined.bin
+          done
+          python3 -m venv patch-env
+          patch-env/bin/python -m pip --disable-pip-version-check install bsdiff4==1.2.6
+          patch-env/bin/python - <<'PY'
+          import os
+          import bsdiff4
+          bsdiff4.file_patch("combined.bin", os.environ["APK"], "update.bsdiff")
+          PY
+          printf '%s  %s\n' "$APK_SHA256" "$APK" | sha256sum --check
+          export JAVA_HOME="${JAVA_HOME_17_X64:?}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          apksigner="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          if [[ ! -x "$apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;34.0.0'
+          fi
+          "$apksigner" verify --print-certs "$APK" | grep -Fx "Signer #1 certificate SHA-256 digest: $CERT_SHA256"
+          gh release create v1.5.0 "$APK" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_COMMIT" \
+            --title "Fléchettes Vocales 1.5.0" --notes "$RELEASE_NOTES"
