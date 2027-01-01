@@ -1,0 +1,53 @@
+name: Publier la version 1.4.2
+
+on:
+  push:
+    branches: [release/v1.4.2]
+    paths: [.github/workflows/publish-v1.4.2.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_COMMIT: e6430e8b33c217e2245a083abb40c51d1783c462
+      BASE_SHA256: 70d6d9b1611faecc6d63b870915d22f685afaa608e69e9172bca2d9c0d05964f
+      PATCH_SHA256: 8b473ab570e26aff1326839de52255940e692c915f9b4f5efe7300517a48f024
+      APK_SHA256: 2bec0b1d79f28cc7042dd26360dafdd4cea72a32b5c30720124e4faa1a8ee976
+      CERT_SHA256: 65792c8f4bc90b40802249ce327d147895adc34a5f130ff207ba26465beb5faf
+      RELEASE_NOTES: La dictée reconnaît les volées avec prénom et les listes de simples, doubles et triples. En cas de doute, l’application réécoute la prise de son. L’IA locale facultative peut comparer les deux lectures. Les propositions récupérées attendent votre confirmation.
+    steps:
+      - name: Vérifier et publier l’APK signé
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          base="flechettes-vocales-v1.4.1.apk"
+          export APK="flechettes-vocales-v1.4.2.apk"
+          gh release download v1.4.1 --repo "$GITHUB_REPOSITORY" --pattern "$base"
+          printf '%s  %s\n' "$BASE_SHA256" "$base" | sha256sum --check
+          : > update.bsdiff
+          for sha in fc214cd0e5ecc2d03c3f53af44e12411a683b78c 7ffbd690631bba755b1561879a7d94287224089b a68b5e5a93af76de42f666b04d63b302b270b156 654d28805573052b3f5ff63602c2f0698152c920 89785084fbfba1cd6ecbdb004ea18a8c4708e2ec 0a7f9614a508ab2a65c14146e4eed3cb236d6842 ebf9e48907c26c79c421165dadad3a5f92c402d8; do
+            gh api "repos/$GITHUB_REPOSITORY/git/blobs/$sha" --jq .content | base64 --decode >> update.bsdiff
+          done
+          printf '%s  %s\n' "$PATCH_SHA256" update.bsdiff | sha256sum --check
+          python3 -m venv patch-env
+          patch-env/bin/python -m pip --disable-pip-version-check install bsdiff4==1.2.6
+          patch-env/bin/python - <<'PY'
+          import os
+          import bsdiff4
+          bsdiff4.file_patch("flechettes-vocales-v1.4.1.apk", os.environ["APK"], "update.bsdiff")
+          PY
+          printf '%s  %s\n' "$APK_SHA256" "$APK" | sha256sum --check
+          export JAVA_HOME="${JAVA_HOME_17_X64:?}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          apksigner="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          if [[ ! -x "$apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;34.0.0'
+          fi
+          "$apksigner" verify --print-certs "$APK" | grep -Fx "Signer #1 certificate SHA-256 digest: $CERT_SHA256"
+          gh release create v1.4.2 "$APK" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_COMMIT" \
+            --title "Fléchettes Vocales 1.4.2" --notes "$RELEASE_NOTES"
